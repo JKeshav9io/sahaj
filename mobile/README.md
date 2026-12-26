@@ -83,7 +83,7 @@ To run separate live provider checks from `backend`, use `.\.venv\Scripts\python
 
 ## Day 2 Pixel results
 
-**Day 2 USB voice-to-voice Settings workflow verified on Pixel 8 Pro, Android 17. Hosted TLS/WSS without USB remains unverified.**
+**Day 2 USB voice-to-voice Settings workflow verified on Pixel 8 Pro, Android 17.** See the [hosted result](#hosted-settings-debug-build) for the separate cellular run.
 
 The physical acceptance runs took place on 26 December 2026 on Android API 37.
 
@@ -97,21 +97,21 @@ The physical acceptance runs took place on 26 December 2026 on Android API 37.
 
 Prior live checks reported that \`sarvam-105b-conversations\` passed all 10 fixtures, including both clarification fixtures, and Bulbul v4 Flash with \`simran_en_customer\` passed preflight. In the gateway restart run, the backend reported first usable PCM at 172 ms. Android separately logged playback starting 261 ms after guidance acceptance. End-of-speech to audible latency was not measured by either event.
 
-Prior USB regression verification reported 38 Python tests, 33 Kotlin tests and passing Ruff checks. The debug APK install and physical Pixel run were verified separately. See the latest Flutter results under [Regression checks](#regression-checks). An unexpected Saaras script under automatic language detection remains a follow-up. The full Day 2 gate remains open for hosted TLS/WSS without USB and reliability scenarios without evidence.
+Prior USB regression verification reported 38 Python tests, 33 Kotlin tests and passing Ruff checks. The debug APK install and physical Pixel run were verified separately. See the latest Flutter results under [Regression checks](#regression-checks). An unexpected Saaras script under automatic language detection remains a follow-up.
 
 ## Hosted Settings debug build
 
-The hosted path is pending deployment and unplugged Pixel verification. After an approved deployment, build with the service's exact TLS origin:
+The hosted Settings workflow passed on a Pixel 8 Pro running Android 17 over cellular, with ADB reverse removed and USB unplugged. The tester confirmed notification Stop and successful guidance in a fresh session after mobile data was restored. Dedicated Wi-Fi coverage and hosted clarification remain unverified. Build with the approved service's exact TLS origin:
 
 ```powershell
 flutter build apk --debug --dart-define=SAHAJ_HOSTED_ORIGIN=wss://<APPROVED_HOST>
 ```
 
-The origin is public configuration. Enter the separately issued invite only in Sahaj's masked field. Select **Hosted Wi-Fi** and **Start hosted Settings test**, then follow the same Font size and Stop checks as USB. A lost connection ends the hosted session. Reconnect, select Start, and make a fresh request. The USB option remains available.
+The origin is public configuration. Enter the separately issued invite only in Sahaj's masked field. Select **Hosted Wi-Fi** and **Start hosted Settings test**, then follow the Font size and Stop checks. The current **Hosted Wi-Fi** control also works over cellular. After a disconnect, reconnect, start a fresh session, and make a new request. The USB option remains available.
 
 ## Regression checks
 
-For the hosted remediation working tree, the tester used the original Flutter SDK from normal PowerShell. `flutter analyze --no-pub` found no issues (3.8 seconds), and `flutter test --no-pub` passed all 6 widget tests. The SDK cache permission issue was specific to the Codex sandbox. No SDK copy was required. Deployment remains on hold.
+For the hosted remediation working tree, the tester used the original Flutter SDK from normal PowerShell. `flutter analyze --no-pub` found no issues (3.8 seconds), and `flutter test --no-pub` passed all 6 widget tests. The SDK cache permission issue was specific to the Codex sandbox. No SDK copy was required.
 
 From this directory run the following with the existing Flutter toolchain and JDK 21.
 

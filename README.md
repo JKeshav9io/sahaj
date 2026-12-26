@@ -4,7 +4,7 @@ Someone who knows exactly which photo they want to send may still need help find
 
 Sahaj is a multilingual voice assistant being designed for older adults and people with limited digital literacy. It helps people ask in their own words, hear one step at a time and see which control an instruction refers to. Planned Form Assist would explain browser forms. Optional Document Assist would answer questions about a PDF the user chooses. The user stays in control.
 
-**Day 2 USB voice-to-voice Settings workflow verified on Pixel 8 Pro, Android 17. Hosted TLS/WSS without USB remains unverified.**
+**Day 2 Settings voice guidance passed on Pixel 8 Pro, Android 17, over USB and over hosted TLS/WSS using cellular internet with USB disconnected. Dedicated Wi-Fi coverage remains unverified.**
 
 In the debug APK, hold to talk and ask for larger text. Saaras transcribes the request and Sarvam 105B classifies the intent and proposes a step. Kotlin validates the proposal against the live Font size control and highlights it. Bulbul speaks the approved instruction after Kotlin accepts it. You adjust the control yourself, and Kotlin verifies that the font scale increased. The [USB setup and Pixel results](mobile/README.md#usb-voice-to-voice-settings-test) cover the tested path.
 
@@ -55,7 +55,7 @@ flowchart TD
     B --> T[Bulbul v4 Flash]
 ```
 
-The debug APK connects to the Python gateway through ADB USB reverse and authenticates with a locally supplied token. The gateway uses separate WebSocket connections for push-to-talk and guidance. Kotlin owns activation, screen eligibility, microphone capture, playback and completion. The hosted FastAPI entry point keeps both routes and binds them to one authorized demo session. Hosted device verification, broader screen observation and task orchestration remain open.
+The debug APK connects to the Python gateway through ADB USB reverse in USB mode. In hosted mode, it connects to FastAPI over TLS/WSS using invite-based access. Both modes use separate WebSocket connections for push-to-talk and guidance. The hosted backend binds both routes to one authorized demo session. Kotlin owns activation, screen eligibility, microphone capture, playback and completion.
 
 ## Privacy and storage direction
 
@@ -148,15 +148,15 @@ flutter test
 
 See the [USB voice-to-voice test instructions](mobile/README.md#usb-voice-to-voice-settings-test) for the debug APK, gateway and device setup.
 
-The repository also includes a hosted FastAPI entry point for the same two routes. From `backend/`, `docker build -t sahaj-hosted:local .` builds the image with `requirements-runtime-lock.txt`. Local tests and CI use `requirements-lock.txt`, which includes the runtime lock and development tools. The hosted entry point reads `PORT`, `SARVAM_API_KEY`, `SAHAJ_HOSTED_INVITE_SHA256` (the lowercase hex SHA-256 digest of a randomly generated demo invite) and `SAHAJ_HOSTED_SIGNING_KEY` (a separate random secret of at least 32 characters). Configure credentials as runtime variables. Use a single replica and `/ready` for platform health checks. The image expects managed TLS at the host edge. Hosted deployment and the [unplugged Android test](mobile/README.md#hosted-settings-debug-build) remain unverified.
+The repository also includes a hosted FastAPI entry point for the same two routes. From `backend/`, `docker build -t sahaj-hosted:local .` builds the image with `requirements-runtime-lock.txt`. Local tests and CI use `requirements-lock.txt`, which includes the runtime lock and development tools. The hosted entry point reads `PORT`, `SARVAM_API_KEY`, `SAHAJ_HOSTED_INVITE_SHA256` (the lowercase hex SHA-256 digest of a randomly generated demo invite) and `SAHAJ_HOSTED_SIGNING_KEY` (a separate random secret of at least 32 characters). Configure credentials as runtime variables. Use a single replica and `/ready` for platform health checks. The image expects managed TLS at the host edge. The Railway Docker build and [unplugged Android test over cellular](mobile/README.md#hosted-settings-debug-build) passed.
 
 ## Development status and limitations
 
 | Scope | Status |
 | --- | --- |
-| Current implementation | Debug Settings guidance with Saaras push-to-talk, 105B intent and guidance, Kotlin validation and Bulbul playback through the authenticated USB gateway. |
-| Verified on Pixel 8 Pro | Clarification and navigation gating, live target guidance, manual Font size verification, playback interruption, Stop and a fresh session after gateway restart. |
-| Planned | Hosted deployment and unplugged device verification, broader app and Settings coverage, Form Assist, preferences and offline guides. Confirmed dictation and Document Assist remain optional. |
+| Current implementation | Debug Settings guidance with Saaras push-to-talk, 105B intent and guidance, Kotlin validation and Bulbul playback over USB or hosted TLS/WSS. |
+| Verified on Pixel 8 Pro | USB clarification, playback interruption and restart recovery. Hosted cellular with USB disconnected covered explicit intent, live target guidance, manual Font size adjustment, Stop and fresh-session recovery after network loss. |
+| Planned | Broader app and Settings coverage, Form Assist, preferences and offline guides. Confirmed dictation and Document Assist remain optional. |
 
 Device evidence covers one Pixel 8 Pro. Broader Android compatibility, hosted CI results, end-of-speech to audible latency and reliability beyond the tested cases remain unverified. See the [physical verification results](mobile/README.md#day-2-pixel-results).
 
