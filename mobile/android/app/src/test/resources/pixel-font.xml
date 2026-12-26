@@ -1,0 +1,18 @@
+<hierarchy>
+  <node package="com.android.settings" content-desc="Display size &amp; text" bounds="[0,0][400,500]" enabled="true">
+    <node bounds="[0,50][400,150]" package="com.android.settings" enabled="true">
+      <node text="Font size" resource-id="android:id/title" bounds="[0,50][300,100]" package="com.android.settings" enabled="true" />
+      <node resource-id="com.android.settings:id/slider_frame" bounds="[0,100][400,150]" package="com.android.settings" enabled="true">
+        <node content-desc="Decrease font size" resource-id="com.android.settings:id/icon_start_frame" bounds="[0,100][50,150]" package="com.android.settings" enabled="true" />
+        <node content-desc="Increase font size" resource-id="com.android.settings:id/icon_end_frame" bounds="[350,100][400,150]" package="com.android.settings" enabled="true" />
+      </node>
+    </node>
+    <node bounds="[0,200][400,300]" package="com.android.settings" enabled="true">
+      <node text="Display size" resource-id="android:id/title" bounds="[0,200][300,250]" package="com.android.settings" enabled="true" />
+      <node resource-id="com.android.settings:id/slider_frame" bounds="[0,250][400,300]" package="com.android.settings" enabled="true">
+        <node content-desc="Decrease display size" resource-id="com.android.settings:id/icon_start_frame" bounds="[0,250][50,300]" package="com.android.settings" enabled="true" />
+        <node content-desc="Increase display size" resource-id="com.android.settings:id/icon_end_frame" bounds="[350,250][400,300]" package="com.android.settings" enabled="true" />
+      </node>
+    </node>
+  </node>
+</hierarchy>

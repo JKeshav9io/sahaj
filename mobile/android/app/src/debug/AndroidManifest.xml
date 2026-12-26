@@ -4,4 +4,30 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <queries>
+        <package android:name="com.android.settings"/>
+    </queries>
+
+    <application>
+        <service
+            android:name=".SettingsProbe"
+            android:exported="true"
+            android:label="Sahaj Settings test"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/settings_probe"/>
+        </service>
+        <service
+            android:name=".ProbeMicrophone"
+            android:exported="false"
+            android:foregroundServiceType="microphone"/>
+    </application>
 </manifest>

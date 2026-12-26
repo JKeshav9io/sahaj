@@ -1,0 +1,494 @@
+package com.sahaj.mobile
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+
+class SettingsProbe : AccessibilityService() {
+    private var outline: View? = null
+    private var outlinedBounds: Rect? = null
+    private var lastResult = ""
+    private var events = 0
+    private var nextDiagnostic = 0L
+    private var shortcutObscuredTarget = false
+    private var includeLayouts = false
+    private val traceAttempts = IntArray(2)
+
+    override fun onServiceConnected() {
+        ProbeSession.debugBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        listenForScreenEvents(false)
+        if (ProbeSession.observer !== this) ProbeSession.stop("Accessibility service reconnected.")
+        ProbeSession.observer = this
+        probeLog("accessibility connected")
+    }
+
+    fun expectDisplay() {
+        traceAttempts.fill(0)
+        events = 0
+        nextDiagnostic = 0
+        lastResult = ""
+        listenForScreenEvents(true)
+        probeLog("session awaiting Display Settings")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (ProbeSession.observer !== this || !ProbeSession.observing) return
+        events++
+        if (events == 1 || events % 100 == 0) {
+            val source = when (event.packageName?.toString()) {
+                SETTINGS -> "settings"
+                SYSTEM_UI -> "system"
+                packageName -> "self"
+                else -> "other"
+            }
+            probeLog("event count=$events type=${event.eventType} source=$source")
+        }
+        // Event senders include overlays and outgoing activities. Validate the live window instead.
+        inspect(event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+    }
+
+    private fun diagnostic(result: String) {
+        val now = SystemClock.elapsedRealtime()
+        val selectionChanged = result.substringAfter("method=", "") != lastResult.substringAfter("method=", "")
+        if (result == lastResult || (!selectionChanged && now < nextDiagnostic)) return
+        probeLog(result)
+        nextDiagnostic = now + 500
+        lastResult = result
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (ProbeSession.observer !== this || !ProbeSession.observing) return
+        probeLog("configuration fontScale=${newConfig.fontScale}")
+        ProbeSession.noTarget()
+        inspect()
+    }
+
+    private var nextScan = 0L
+    private var lastWindowId = -1
+    private var outlineId = -1
+
+    fun inspect(contentEvent: Boolean = false) {
+        if (ProbeSession.observer !== this || !ProbeSession.observing || !ProbeSession.validate()) return
+        try {
+            val snapshot = windows
+            try {
+                inspectWindows(snapshot, contentEvent)
+            } finally {
+                @Suppress("DEPRECATION")
+                if (android.os.Build.VERSION.SDK_INT < 33) snapshot.forEach { it.recycle() }
+            }
+        } catch (failure: RuntimeException) {
+            probeLog("inspection failure=${failure.javaClass.simpleName}")
+            ProbeSession.stop("Android could not verify the font size control.")
+        }
+    }
+
+    private fun inspectWindows(snapshot: List<AccessibilityWindowInfo>, contentEvent: Boolean) {
+        val window = snapshot.singleOrNull { it.isActive }
+        val content = Rect()
+        window?.getBoundsInScreen(content)
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val metrics = getSystemService(WindowManager::class.java).currentWindowMetrics
+            val bars = metrics.windowInsets.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout(),
+            )
+            val safe = Rect(metrics.bounds).apply { inset(bars) }
+            if (!content.intersect(safe)) content.setEmpty()
+        }
+        val contentBox = ScreenBox(content.left, content.top, content.right, content.bottom)
+        var shortcut: Rect? = null
+        val facts = snapshot.map {
+            val bounds = Rect().also(it::getBoundsInScreen)
+            val system = it.type == AccessibilityWindowInfo.TYPE_SYSTEM
+            val edge = system && edgeShortcut(contentBox, ScreenBox(bounds.left, bounds.top, bounds.right, bounds.bottom))
+            if (edge) shortcut = bounds
+            WindowFacts(
+                it.layer, it.isActive, it.isFocused,
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+                system,
+                it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                    outlineId >= 0 && it.id == outlineId && outline?.isAttachedToWindow == true,
+                bounds.isEmpty || content.isEmpty || Rect.intersects(bounds, content), edge,
+            )
+        }
+        val selection = selectWindow(facts)
+        if (selection != Selection.APPLICATION || window == null || content.isEmpty) {
+            diagnostic("window=$selection count=${facts.size} type=${window?.type} active=${window != null} " +
+                "focused=${window?.isFocused} layer=${window?.layer} " +
+                "higher=" + facts.take(6).joinToString { "${it.layer}/sys=${it.system}/overlap=${it.overlapsContent}/edge=${it.edgeShortcut}" })
+            ProbeSession.identify(if (selection == Selection.SYSTEM) Screen.SYSTEM else Screen.UNKNOWN)
+            setLayoutNodes(false)
+            return
+        }
+        val root = if (android.os.Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
+        if (root == null) {
+            diagnostic("window=application root=missing")
+            ProbeSession.identify(Screen.UNKNOWN)
+            setLayoutNodes(false)
+            return
+        }
+        try {
+            val source = root.packageName?.toString()
+            val screen = classifyRoot(source, packageName, root.windowId == window.id,
+                if (source == SETTINGS) window.title else null)
+            if (lastWindowId != window.id) {
+                ProbeSession.noTarget()
+                lastWindowId = window.id
+                nextScan = 0
+            }
+            if (!ProbeSession.identify(screen)) {
+                setLayoutNodes(false)
+                diagnostic("window=application focused=${window.isFocused} layer=${window.layer} root=true screen=$screen")
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            // Validate every event, but coalesce content bursts. The watchdog always rescans.
+            if (contentEvent && now < nextScan && ProbeSession.verified &&
+                outlinedBounds?.let { shortcut?.let { button -> Rect.intersects(button, it) } } != true) return
+            nextScan = now + 100
+            val token = ProbeSession.generation
+            ProbeSession.noteInspection()
+            val target = findFontSize(root, window)
+            val obscured = target != null && shortcut?.let { Rect.intersects(it, target) } == true
+            if (obscured && !shortcutObscuredTarget) probeLog("target obscured by system shortcut")
+            shortcutObscuredTarget = obscured
+            if (target == null) {
+                ProbeSession.noTarget()
+                return
+            }
+            if (obscured) {
+                ProbeSession.noTarget("The system shortcut covers Font size. Move the shortcut away to resume.")
+            }
+            // A fresh semantic match can verify font scale even if the overlay cannot be shown.
+            if (!ProbeSession.observeVerifiedFontScale(token, resources.configuration.fontScale)) return
+            if (!obscured && showHighlight(target, token)) {
+                ProbeSession.reportTarget(token)
+            }
+        } finally {
+            releaseNode(root)
+        }
+    }
+
+    private fun findFontSize(root: AccessibilityNodeInfo, window: AccessibilityWindowInfo): Rect? {
+        val windowBounds = Rect().also(window::getBoundsInScreen)
+        var visited = 0
+        var rawRanges = 0
+        var skipped = 0
+        var failure: String? = null
+        // One complete path report per mode. Bound the cost even for a partial tree.
+        val mode = if (includeLayouts) 1 else 0
+        val trace = if (ProbeSession.debugBuild && traceAttempts[mode] < 4) {
+            traceAttempts[mode]++
+            StructureTrace(windowBounds)
+        } else null
+        fun scan(node: AccessibilityNodeInfo, depth: Int): Control? {
+            if (++visited > 200 || depth > 24) failure = "limit"
+            else if (node.packageName?.toString() != SETTINGS || node.isPassword || node.isEditable) {
+                failure = "restricted"
+            }
+            if (failure != null) return null
+            if (!node.isVisibleToUser) {
+                trace?.hidden(node)
+                skipped++
+                return null
+            }
+            val part = FontTarget.part(node.viewIdResourceName, normalize(node.text), normalize(node.contentDescription))
+            trace?.visit(node, part, visited, depth)
+            val range = node.rangeInfo
+            var labels = labelKind(node)
+            if (range != null) {
+                rawRanges++
+                if (!range.min.isFinite() || !range.max.isFinite() || !range.current.isFinite() || range.max <= range.min || range.current !in range.min..range.max) {
+                    failure = "invalid-range"
+                    return null
+                }
+                labels = labels or linkedLabel(node)
+            }
+            val box = if (range != null || part == Part.FRAME) {
+                val rect = Rect().also(node::getBoundsInScreen)
+                if (windowBounds.contains(rect)) ScreenBox(rect.left, rect.top, rect.right, rect.bottom) else null
+            } else null
+            val children = mutableListOf<Control>()
+            for (index in 0 until node.childCount) {
+                if (failure != null) break
+                val child = node.getChild(index)
+                if (child == null) {
+                    failure = "missing-child"
+                    break
+                }
+                try {
+                    scan(child, depth + 1)?.let(children::add)
+                } finally {
+                    releaseNode(child)
+                }
+            }
+            return Control(part, box, range != null, labels, children, node.isEnabled)
+        }
+        val tree = scan(root, 0)
+        val result = FontTarget.resolve(tree ?: Control(), tree == null || failure != null)
+        diagnostic("target scan nodes=$visited hidden=$skipped nativeRanges=$rawRanges " +
+            "filter=${failure ?: "ok"} ${result.diagnostic}")
+        if (trace != null && failure == null && trace.hasFontEvidence) {
+            probeLog(trace.summary(includeLayouts))
+            traceAttempts[mode] = 4
+        }
+        // Never infer geometry from endpoints. Ask Android for otherwise omitted layout
+        // nodes, then revalidate window, page and control on a subsequent fresh scan.
+        if (result.needsLayoutNodes && !includeLayouts) setLayoutNodes(true)
+        return result.box?.let { Rect(it.left, it.top, it.right, it.bottom) }
+    }
+
+    private fun setLayoutNodes(enabled: Boolean) {
+        if (includeLayouts == enabled) return
+        val info = serviceInfo ?: return
+        val flag = AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+        info.flags = if (enabled) info.flags or flag else info.flags and flag.inv()
+        serviceInfo = info
+        includeLayouts = enabled
+        if (android.os.Build.VERSION.SDK_INT >= 33) clearCache()
+        probeLog("layout nodes enabled=$enabled")
+    }
+
+    // Local ordinals identify shared ancestors within this scan only. No raw labels,
+    // resource names, class strings, coordinates or Android objects leave the traversal.
+    private class StructureTrace(private val window: Rect) {
+        private val path = arrayOfNulls<String>(25)
+        private val paths = mutableListOf<String>()
+        private var frames = 0
+        private var hiddenFrames = 0
+        private var hiddenBranches = 0
+        var hasFontEvidence = false
+            private set
+
+        fun hidden(node: AccessibilityNodeInfo) {
+            if (node.childCount > 0) hiddenBranches++
+            if (FontTarget.part(node.viewIdResourceName, "", "") == Part.FRAME) hiddenFrames++
+        }
+
+        fun visit(node: AccessibilityNodeInfo, part: Part, ordinal: Int, depth: Int) {
+            val role = when (node.className?.toString()) {
+                "android.widget.RelativeLayout" -> "relative"
+                "android.widget.LinearLayout" -> "linear"
+                "android.widget.FrameLayout" -> "frame"
+                "androidx.recyclerview.widget.RecyclerView" -> "list"
+                "android.widget.Button" -> "button"
+                "android.widget.TextView" -> "text"
+                else -> "other"
+            }
+            val rect = Rect().also(node::getBoundsInScreen)
+            val valid = !rect.isEmpty && window.contains(rect)
+            if (part == Part.FRAME) frames++
+            path[depth] = "$ordinal/$role/${node.childCount}" + (if (valid) "" else "!bounds") +
+                (if (part == Part.FRAME) "/slider" else "")
+            if (part == Part.FONT_TITLE || part == Part.PLUS || part == Part.MINUS) {
+                hasFontEvidence = true
+                if (paths.size < 4) paths += "$part=" + path.take(depth + 1).joinToString(">")
+            }
+        }
+
+        fun summary(layouts: Boolean) = "structure layouts=$layouts frames=$frames hiddenFrames=$hiddenFrames " +
+            "hiddenBranches=$hiddenBranches " + paths.joinToString(" ")
+    }
+
+    private fun showHighlight(bounds: Rect, token: Long): Boolean {
+        val current = outline
+        if (current != null && outlinedBounds == bounds) {
+            if (!current.isAttachedToWindow || !current.isLaidOut) return false
+            val location = IntArray(2)
+            current.getLocationOnScreen(location)
+            if (location[0] == bounds.left && location[1] == bounds.top &&
+                current.width == bounds.width() && current.height == bounds.height()) return true
+            ProbeSession.stop("The highlight could not be aligned.")
+            return false
+        }
+        if (current != null) ProbeSession.noTarget()
+        val manager = getSystemService(WindowManager::class.java)
+        val params = WindowManager.LayoutParams(
+            bounds.width(), bounds.height(), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = bounds.left
+            y = bounds.top
+            if (android.os.Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
+        }
+        try {
+            val view = View(this).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(view: View) {
+                        if (outline !== view || ProbeSession.generation != token) return
+                        val info = view.createAccessibilityNodeInfo()
+                        try {
+                            outlineId = info.windowId
+                        } finally {
+                            releaseNode(info)
+                        }
+                        probeLog("overlay attached touchable=false")
+                    }
+
+                    override fun onViewDetachedFromWindow(view: View) {
+                        if (outline === view && ProbeSession.generation == token) {
+                            outline = null
+                            outlineId = -1
+                            outlinedBounds = null
+                            ProbeSession.noTarget()
+                        }
+                    }
+                })
+                background = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    setStroke((resources.displayMetrics.density * 3).toInt(), Color.CYAN)
+                }
+            }
+            outline = view
+            outlinedBounds = Rect(bounds)
+            manager.addView(view, params)
+            probeLog("overlay requested width=${bounds.width()} height=${bounds.height()}")
+            // Only a later, independently verified scan may promote a laid-out view.
+            return false
+        } catch (failure: RuntimeException) {
+            probeLog("overlay failure=${failure.javaClass.simpleName}")
+            ProbeSession.stop("Android could not draw the accessibility highlight.")
+            return false
+        }
+    }
+
+    fun clearHighlight() {
+        val view = outline
+        outline = null
+        outlineId = -1
+        outlinedBounds = null
+        if (view != null) {
+            try {
+                getSystemService(WindowManager::class.java).removeViewImmediate(view)
+                probeLog("overlay removed")
+            } catch (_: IllegalArgumentException) {
+                // Android may have detached the overlay when the service was disabled.
+            }
+        }
+    }
+
+    fun reset() {
+        shortcutObscuredTarget = false
+        setLayoutNodes(false)
+        lastWindowId = -1
+        nextScan = 0
+        listenForScreenEvents(false)
+    }
+
+    private fun listenForScreenEvents(enabled: Boolean) {
+        val info = serviceInfo ?: return
+        info.eventTypes = if (enabled) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_SELECTED or
+                AccessibilityEvent.TYPE_VIEW_SCROLLED
+        } else {
+            0
+        }
+        serviceInfo = info
+        probeLog("accessibility events enabled=$enabled mask=${info.eventTypes}")
+    }
+
+    override fun onInterrupt() {
+        if (ProbeSession.observer === this) ProbeSession.stop("The accessibility service was interrupted.")
+    }
+
+    override fun onDestroy() {
+        probeLog("accessibility disconnected")
+        if (ProbeSession.observer === this) {
+            ProbeSession.stop("The accessibility service disconnected.")
+            ProbeSession.observer = null
+        }
+        clearHighlight()
+        super.onDestroy()
+    }
+
+    internal companion object {
+        private const val SETTINGS = "com.android.settings"
+        private const val SYSTEM_UI = "com.android.systemui"
+        private val DISPLAY_TITLES = setOf("display", "display and touch")
+        private val ALLOWED_TITLES = DISPLAY_TITLES + setOf("font size", "display size and text", "display size and font")
+
+        fun isEnabled(context: Context): Boolean {
+            val manager = context.getSystemService(AccessibilityManager::class.java)
+            val component = ComponentName(context, SettingsProbe::class.java)
+            return manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { ComponentName.unflattenFromString(it.id) == component }
+        }
+
+        private const val FONT = 1
+        private const val OTHER = 2
+        private val spaces = Regex("[\\s\\p{Z}]+")
+
+        private fun normalize(text: CharSequence?): String =
+            text?.toString().orEmpty().lowercase().replace("&", " and ").replace(spaces, " ").trim()
+
+        internal fun classifyRoot(source: String?, self: String, sameWindow: Boolean, title: CharSequence?): Screen =
+            when (source) {
+                null, "" -> Screen.UNKNOWN
+                self -> Screen.SELF
+                SYSTEM_UI -> Screen.SYSTEM
+                SETTINGS -> if (sameWindow) classifyTitle(title) else Screen.UNKNOWN
+                else -> Screen.UNSUPPORTED
+            }
+
+        internal fun classifyTitle(title: CharSequence?): Screen = when (normalize(title)) {
+            "" -> Screen.UNKNOWN
+            in DISPLAY_TITLES -> Screen.DISPLAY
+            in ALLOWED_TITLES -> Screen.FONT
+            else -> Screen.UNSUPPORTED
+        }
+
+        private fun labelKind(node: AccessibilityNodeInfo): Int =
+            labelKind(node.viewIdResourceName, node.text, node.contentDescription)
+
+        internal fun labelKind(resource: String?, text: CharSequence?, description: CharSequence?): Int {
+            val id = resource?.substringAfterLast('/')
+            var kind = when (id) {
+                "display_size", "display_size_seekbar", "display_size_slider" -> OTHER
+                else -> 0
+            }
+            for (value in listOf(text, description)) {
+                when (normalize(value).substringBefore(',').substringBefore(':').trim()) {
+                    "font size" -> kind = kind or FONT
+                    "display size", "brightness", "screen zoom" -> kind = kind or OTHER
+                }
+            }
+            return kind
+        }
+
+        @Suppress("DEPRECATION")
+        private fun linkedLabel(node: AccessibilityNodeInfo): Int {
+            val label = node.labeledBy ?: return 0
+            try {
+                return if (label.packageName?.toString() == SETTINGS && label.isVisibleToUser)
+                    labelKind(label) else 0
+            } finally {
+                releaseNode(label)
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun releaseNode(node: AccessibilityNodeInfo) {
+            if (android.os.Build.VERSION.SDK_INT < 33) node.recycle()
+        }
+    }
+}
