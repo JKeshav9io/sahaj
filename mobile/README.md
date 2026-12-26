@@ -55,25 +55,49 @@ Start `.\.venv\Scripts\python.exe -m app.saaras_probe` from `backend` using Powe
 
 In Sahaj, enter the token and tap **Start Saaras voice test**. Hold **Hold to talk** until **Listening** appears, speak a sample request, then release. Check for one final transcript. In a fresh run, open the notification shade while holding the press. Expand **Sahaj Settings test**, then tap **Stop**. Check for recorder release and `Stop tapped in notification` in Android logs, `Saaras provider stream ended` followed by `Saaras probe connection closed` in the backend terminal, and an empty transcript after returning to Sahaj.
 
+## USB voice-to-voice Settings test
+
+Use one USB-connected Android test device and the debug APK built above. From `mobile/`, run `adb install -r build/app/outputs/flutter-apk/app-debug.apk` with the Android SDK's ADB. Open Sahaj, enable its accessibility service, and grant microphone and notification access. Keep Android Settings in English for the tested path.
+
+From the repository root, launch the gateway in PowerShell after installing the backend dependencies. Set \`SARVAM_API_KEY\` in the local \`backend/.env\` to your own key. Replace the token placeholder locally with a disposable token of 24 to 128 ASCII letters or digits. Keep both values private.
+
+\`\`\`powershell
+cd backend
+$env:SAHAJ_PTT_TOKEN = '<YOUR_LOCAL_USB_TOKEN>'
+$env:SAHAJ_GUIDANCE_MODEL = 'sarvam-105b-conversations'
+$env:SAHAJ_BULBUL_MODEL = 'bulbul:v4-flash'
+$env:SAHAJ_BULBUL_SPEAKER = 'simran_en_customer'
+$env:SAHAJ_BULBUL_LANGUAGE = 'en-IN'
+.\.venv\Scripts\python.exe -m app.saaras_probe
+\`\`\`
+
+In a second terminal, run \`adb reverse tcp:8765 tcp:8765\` using the Android SDK's ADB for the connected phone. This forwards the app's loopback connection to the gateway on the development machine.
+
+1. Enter the same token in Sahaj's masked field and tap **Start 105B guidance test**.
+2. Hold **Hold to talk** until the panel says **Listening**, say “Please make the font size bigger,” then release. To test clarification first, try “Make it bigger” and check that **Open Display Settings** stays disabled until you make an explicit Font size request.
+3. Tap **Open Display Settings**, then open **Display size & text** under **Display & touch**. Expect a highlight on the Font size control and the spoken instruction “Increase Font size one step.” The microphone stays off in Settings.
+4. Move the Font size control one step yourself and check the completion caption. Restore the original size. Open the notification shade, expand **Sahaj Settings test**, and tap **Stop**.
+5. In a fresh session, open the shade while guidance is speaking. Check that opening the shade interrupts speech before the Stop tap and that the old audio stays silent.
+
+To run separate live provider checks from `backend`, use `.\.venv\Scripts\python.exe -m scripts.benchmark_105b` and `.\.venv\Scripts\python.exe -m app.providers.sarvam.bulbul` with the local Sarvam key configured.
+
 ## Day 2 Pixel results
 
-The debug APK was tested on a Pixel 8 Pro running Android 17 (API 37) on 26 December 2026.
+**Day 2 USB voice-to-voice Settings workflow verified on Pixel 8 Pro, Android 17. Hosted TLS/WSS without USB remains unverified.**
 
-| Check | Observed result |
+The physical acceptance runs took place on 26 December 2026 on Android API 37.
+
+| Scenario | Tester observation and retained evidence |
 | --- | --- |
-| Text-only Settings | The outline marked Font size. Changing Display size alone kept the goal pending. Increasing Font size from 1.0 to 1.15 showed the completion caption. Returning Font size to 1.0 retained completion. Notification Stop ended the session with `goalComplete=true` and `frames=0`. |
-| USB Saaras transcription | The tester saw “font size badhana hai.” Android logged one accepted final for the recorded turn after release. |
-| USB Saaras cancellation | Opening the shade closed the voice stream and released `AudioRecord`. Notification dismissal and the explicit **Stop** action both ended their sessions. Android logged no final for those turns. After explicit Stop, the tester saw no transcript and confirmed that the backend reported the provider stream and connection closed. |
+| Intent and navigation | The tester confirmed transcription, clarification with navigation disabled, and navigation enabled after an explicit Font size request. Android logged accepted finals and the corresponding clarification and Font size decisions. |
+| Guidance and playback | The tester saw the highlight and heard the approved instruction, with the microphone off in Settings. Android logged guidance rendered after live target validation and normal playback draining. |
+| Display size mismatch and completion | An earlier Pixel run showed “Display size changed. Increase Font size.” while the goal remained pending. The consolidated run separately recorded verified Font size increasing from 1.0 to 1.15 and restoration to 1.0. |
+| Interruption and teardown | The tester observed the shade interrupting speech before notification **Stop**. Leaving the target screen also flushed playback. Retained logs show a playback flush during target loss and no restart of old playback. Android also logged normal in-app Stop and lock teardown. |
+| Gateway restart | Stopping the gateway after intent acceptance ended the old session. After restart, a fresh request was accepted in a new session. Android logged guidance rendering, playback draining and notification Stop. |
 
-The Saaras milestone is complete. The updated debug APK matched the installed Pixel build and passed keyboard scrolling and control visibility checks at normal and increased font sizes. The tester confirmed live transcription and notification Stop. Android logged recorder release and stream closure, and the tester confirmed the backend closed the provider stream and gateway connection. ADB confirmed font scale `1.0` and physical density `360` with no override after the retest. The first of three spoken samples returned unexpected mixed script under automatic language detection. Script consistency remains under evaluation.
+Prior live checks reported that \`sarvam-105b-conversations\` passed all 10 fixtures, including both clarification fixtures, and Bulbul v4 Flash with \`simran_en_customer\` passed preflight. In the gateway restart run, the backend reported first usable PCM at 172 ms. Android separately logged playback starting 261 ms after guidance acceptance. End-of-speech to audible latency was not measured by either event.
 
-The updated code passed all five Flutter widget tests, including the original 800 × 600 permissions test and a 360 × 640 test with 200% text and a simulated keyboard. Flutter analysis and the debug build passed. The debug voice test connects only to Saaras. Day 2 remains in progress.
-
-## Isolated 105B guidance test
-
-Use the same USB tunnel, loopback gateway, and local token as the Saaras voice test. Restart the gateway after updating the backend. Set `SAHAJ_GUIDANCE_MODEL` to `sarvam-105b` or `sarvam-105b-conversations` to select a model. The conversations variant is the default until the paired live results are available. From `backend`, run `.\.venv\Scripts\python.exe -m scripts.benchmark_105b` to compare the models using synthetic requests.
-
-Tap **Start 105B guidance test** and hold to ask for larger text. After the goal is accepted, tap **Open Display Settings** and go to **Display size & text**. Sahaj displays a caption and outlines the verified Font size control. Make the change manually. Display size changes should keep the goal pending. After increasing Font size, restore its original value and use notification **Stop**. The microphone remains off in Settings. This slice uses captions and highlights, with Bulbul disconnected.
+Prior regression verification reported 38 Python tests, 33 Kotlin tests and passing Ruff checks. The debug APK install and physical Pixel run were verified separately. Flutter checks for this acceptance build are unconfirmed. An unexpected Saaras script under automatic language detection remains a follow-up. The full Day 2 gate remains open for hosted TLS/WSS without USB and reliability scenarios without evidence.
 
 ## Regression checks
 

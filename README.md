@@ -4,7 +4,9 @@ Someone who knows exactly which photo they want to send may still need help find
 
 Sahaj is a multilingual voice assistant being designed for older adults and people with limited digital literacy. It helps people ask in their own words, hear one step at a time and see which control an instruction refers to. Planned Form Assist would explain browser forms. Optional Document Assist would answer questions about a PDF the user chooses. The user stays in control.
 
-**Project status** — The Python backend and Flutter Android foundations are in place. The debug Settings probe and USB Saaras push-to-talk were tested on a Pixel 8 Pro. The Sarvam 105B smoke test succeeded separately. Product workflows remain planned.
+**Day 2 USB voice-to-voice Settings workflow verified on Pixel 8 Pro, Android 17. Hosted TLS/WSS without USB remains unverified.**
+
+In the debug APK, hold to talk and ask for larger text. Saaras transcribes the request and Sarvam 105B classifies the intent and proposes a step. Kotlin validates the proposal against the live Font size control and highlights it. Bulbul speaks the approved instruction after Kotlin accepts it. You adjust the control yourself, and Kotlin verifies that the font scale increased. The [USB setup and Pixel results](mobile/README.md#usb-voice-to-voice-settings-test) cover the tested path.
 
 ## Why screen context matters
 
@@ -34,30 +36,26 @@ If the selected pack and price are visible, the next step can refer to that item
 
 Intent Guard would compare visible selections with the current goal. Explain Why would add context when requested or when a choice needs it. Adaptive guidance would offer a hint, highlight or another route. Learn & Fade is a later, voluntary option for reducing routine prompts.
 
-The intended domains are WhatsApp and communication, Android settings, Maps, shopping and a restricted, read-only synthetic payment demonstration. These workflows are planned, not implemented.
+The verified workflow covers increasing Font size in Android Settings. Wi-Fi troubleshooting, WhatsApp and communication, Maps, shopping and a restricted, read-only synthetic payment demonstration are planned.
 
 - **Form Assist** is planned after the first working Android Settings voice workflow. It would explain visible fields, errors and upload requirements in Google Forms event registration and two fictional examples, a scholarship application and a residence certificate application. Sahaj would pause on unverified pages and in file pickers, requiring explicit resume. Users review, choose files, upload and submit.
 - **Document Assist** is a stretch goal. Users would select a non-sensitive PDF and separately consent to remote processing before asking for a summary, checklist, eligibility criteria or deadlines with page or section references where available. Answers would use extracted evidence, flag gaps and leave personal eligibility undecided. Viewing a PDF in another app would give Sahaj no access.
 
-## Planned system design
+## Current USB implementation
 
 ```mermaid
 flowchart TD
     U[User] --> F[Flutter Android interface]
     F <-->|Platform channels| K[Kotlin Android runtime]
     A[Active AccessibilityService events] --> K
-    K <-->|Filtered context and session audio| B[Async FastAPI backend]
-    K --> O[Local controls and visual cues]
-    K --> L[Bundled offline guidance]
-    B --> S[Saaras v4 Realtime - planned]
-    B --> R[Sarvam 105B - smoke-tested]
-    B --> T[Bulbul - planned]
-    B -.->|Optional| P[Sarvam Prism - planned]
-    K -.->|Selected PDF with consent| B
-    B -.->|Planned PDF parsing| D[Sarvam Document AI]
+    K <-->|Authenticated ADB USB loopback| B[Python WebSocket gateway]
+    K --> O[Highlight, caption and audio playback]
+    B --> S[Saaras v4 Realtime]
+    B --> R[Sarvam 105B Conversations]
+    B --> T[Bulbul v4 Flash]
 ```
 
-Flutter presents the app. Kotlin owns activation, screen eligibility and local audio capture in the Settings probe. The debug voice test relays held microphone input to Saaras via a USB loopback gateway. FastAPI session coordination, Bulbul, production screen observation and task orchestration remain planned. Form Assist would reuse Saaras for speech recognition, Sarvam 105B for guidance and Bulbul for speech. Document Assist would add Sarvam Document AI for parsing and use 105B for answers grounded in the selected PDF.
+The debug APK connects to the Python gateway through ADB USB reverse and authenticates with a locally supplied token. The gateway uses separate WebSocket connections for push-to-talk and guidance. Kotlin owns activation, screen eligibility, microphone capture, playback and completion. Hosted FastAPI session coordination, broader screen observation and task orchestration remain planned.
 
 ## Privacy and storage direction
 
@@ -71,9 +69,8 @@ The backend would use short-lived demo tokens, rate limits, bounded sessions and
 
 ## Technology
 
-- Flutter 3.35.3 and Dart 3.9.2 for the Android interface, with Kotlin runtime integration planned.
-- Python 3.11 backend foundation with Ruff, pytest and a pinned requirements lock file.
-- Saaras v4 Realtime runs in the debug USB test. Sarvam 105B has a separate local smoke test. Bulbul is planned.
+- Flutter 3.35.3 and Dart 3.9.2 for the interface, with a native Kotlin runtime for the debug Settings workflow.
+- Python 3.11 WebSocket gateway with Ruff, pytest and a pinned requirements lock file.
 - GitHub Actions workflows exist for backend and mobile checks. Their hosted CI results have not been verified here.
 
 ## Repository structure
@@ -85,11 +82,12 @@ sahaj/
 |       |-- backend-ci.yml
 |       `-- mobile-ci.yml
 |-- backend/
+|   |-- app/ (USB gateway, guidance and provider adapters)
 |   |-- scripts/sarvam_smoke_test.py
 |   |-- tests/test_smoke_script.py
 |   |-- pyproject.toml
 |   `-- requirements-lock.txt
-|-- contracts/README.md
+|-- contracts/ (versioned Settings voice protocol and fixtures)
 |-- docs/README.md
 |-- evaluations/README.md
 |-- mobile/
@@ -124,7 +122,7 @@ python -m ruff format --check .
 python -m pytest -q
 ```
 
-The optional live Sarvam smoke test and USB Saaras gateway need a key. From `backend/`, create `.env` if missing, then set `SARVAM_API_KEY` there.
+The USB voice gateway and optional live Sarvam smoke test need a key. From `backend/`, create `.env` if missing, then set `SARVAM_API_KEY` there.
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item ..\.env.example .env }
@@ -147,15 +145,17 @@ flutter analyze
 flutter test
 ```
 
-See the [debug Settings test instructions](mobile/README.md) for APK build steps and physical-device checks.
+See the [USB voice-to-voice test instructions](mobile/README.md#usb-voice-to-voice-settings-test) for the debug APK, gateway and device setup.
 
 ## Development status and limitations
 
-| Present in the repository | Planned or not implemented |
+| Scope | Status |
 | --- | --- |
-| Flutter Android shell and widget tests, debug Settings probe and USB Saaras push-to-talk, backend tooling and credential-free tests, and the local Sarvam 105B smoke test. | Form Assist, confirmed dictation, Document Assist, Bulbul, production screen awareness and guidance, DataStore preferences, Room/SQLite, bundled offline guides and session orchestration. |
+| Current implementation | Debug Settings guidance with Saaras push-to-talk, 105B intent and guidance, Kotlin validation and Bulbul playback through the authenticated USB gateway. |
+| Verified on Pixel 8 Pro | Clarification and navigation gating, live target guidance, manual Font size verification, playback interruption, Stop and a fresh session after gateway restart. |
+| Planned | Hosted session coordination, broader app and Settings coverage, Form Assist, preferences and offline guides. Confirmed dictation and Document Assist remain optional. |
 
-Device evidence covers one Pixel 8 Pro. Broader Android compatibility, hosted CI results, provider latency and product workflow reliability remain unverified. See the [physical verification results](mobile/README.md#day-2-pixel-results).
+Device evidence covers one Pixel 8 Pro. Broader Android compatibility, hosted CI results, end-of-speech to audible latency and reliability beyond the tested cases remain unverified. See the [physical verification results](mobile/README.md#day-2-pixel-results).
 
 ## Acknowledgements
 
