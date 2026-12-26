@@ -54,14 +54,33 @@ internal data class SettingsGuidance(val epoch: Long, val revision: Long, val ta
 
 internal enum class FontSizeProgress { INCREASE, DISPLAY_SIZE_CHANGED, FONT_SIZE_DECREASED, COMPLETE }
 
+internal class FontSizeProgressCheck {
+    private var previousDensity: Int? = null
+    var progress = FontSizeProgress.INCREASE
+        private set
+
+    fun observe(baseline: Float, scale: Float, densityDpi: Int): FontSizeProgress {
+        if (!baseline.isFinite() || !scale.isFinite() || baseline <= 0 || scale <= 0) return progress
+        val densityChanged = previousDensity?.let { it != densityDpi } == true
+        previousDensity = densityDpi
+        progress = when {
+            progress == FontSizeProgress.COMPLETE || scale > baseline + 0.0001f -> FontSizeProgress.COMPLETE
+            scale < baseline - 0.0001f -> FontSizeProgress.FONT_SIZE_DECREASED
+            densityChanged -> FontSizeProgress.DISPLAY_SIZE_CHANGED
+            progress == FontSizeProgress.DISPLAY_SIZE_CHANGED -> progress
+            else -> FontSizeProgress.INCREASE
+        }
+        return progress
+    }
+}
+
 internal class SettingsTextFlow {
     private var presses = 0L
     private var held: VoicePress? = null
     var command: VoicePress? = null
         private set
-    private var previousDensity: Int? = null
-    var progress = FontSizeProgress.INCREASE
-        private set
+    private val progressCheck = FontSizeProgressCheck()
+    val progress get() = progressCheck.progress
 
     fun begin(): VoicePress {
         check(held == null && command == null)
@@ -86,16 +105,6 @@ internal class SettingsTextFlow {
         if (command == null || !screen.eligible || screen.visibleTarget != FONT_SIZE_TARGET) return progress
         val baseline = screen.baselineFontScale ?: return progress
         val scale = screen.fontScale ?: return progress
-        if (!baseline.isFinite() || !scale.isFinite() || baseline <= 0 || scale <= 0) return progress
-        val densityChanged = previousDensity?.let { it != densityDpi } == true
-        previousDensity = densityDpi
-        progress = when {
-            progress == FontSizeProgress.COMPLETE || scale > baseline + 0.0001f -> FontSizeProgress.COMPLETE
-            scale < baseline - 0.0001f -> FontSizeProgress.FONT_SIZE_DECREASED
-            densityChanged -> FontSizeProgress.DISPLAY_SIZE_CHANGED
-            progress == FontSizeProgress.DISPLAY_SIZE_CHANGED -> progress
-            else -> FontSizeProgress.INCREASE
-        }
-        return progress
+        return progressCheck.observe(baseline, scale, densityDpi)
     }
 }

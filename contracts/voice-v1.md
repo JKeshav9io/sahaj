@@ -43,3 +43,22 @@ Stop, loss of app focus and cancellation immediately abort the socket and native
 capture. The gateway observes disconnect and cancels the owned provider stream. The
 text-only mode remains separate. This probe publishes no guidance or playback events
 and accepts no remote screen context.
+
+## USB 105B guidance
+
+The debug client opens a separate `/guidance` WebSocket on the same loopback port with the same local bearer token. The first message binds that socket to one native session. This does not change `/ptt` or the audio frame format.
+
+Each message carries `v: 1`, `type`, `session_id` (decimal string), `epoch` (response epoch), `turn_id`, `goal_revision`, `screen_revision` and `generation` (output generation). These IDs are assigned by Android. `screen_revision` is zero before Settings and increases on material changes or invalidation. `generation` increases on every new request or cancellation. Replies echo all binding fields. Guidance messages are bounded to 8 KiB.
+
+| Message | Additional fields |
+| --- | --- |
+| `intent.request` | `text`, the accepted Saaras final, up to 1,024 characters. |
+| `intent.result` | `decision`, one of `INCREASE_FONT_SIZE`, `ASK_CLARIFICATION` or `OUT_OF_SCOPE`. |
+| `guidance.request` | `target_id: font_size`, `baseline_font_scale`, `font_scale`. Send only for a live eligible target, after an accepted goal. |
+| `guidance.result` | `decision: INCREASE_ONE_STEP`, `target_id: font_size`, `expected_outcome: FONT_SCALE_INCREASE`, or `decision: WAIT` with the latter fields null. |
+| `guidance.cancel` | No extra fields. Retires prior work on the socket. |
+| `guidance.accepted` | No extra fields. Acknowledges the current model proposal after native overlay verification. |
+| `guidance.rejected` | No extra fields. Retires an acknowledgement for a rejected proposal. |
+| `guidance.error` | No extra fields. Provider or proposal validation failure. |
+
+Only one model request runs per guidance connection. Kotlin owns the native session, current screen and result rendering. Invalidate local replies before cancelling backend work. Stop closes the guidance socket. Settings snapshots settle for 300 ms and include only primitive verified Font size evidence. Kotlin checks the live target on the current window before rendering. A model decision has no device action or completion authority. [Shared guidance fixture](settings-guidance-v1.properties)

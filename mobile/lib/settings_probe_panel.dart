@@ -79,6 +79,12 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
     }
   }
 
+  void _startUsbTest(String method) {
+    final token = _voiceToken.text.trim();
+    _voiceToken.clear();
+    unawaited(_run(method, {'token': token}));
+  }
+
   void _beginSample({bool voice = false}) {
     if (_heldSample != null) return;
     _heldVoice = voice;
@@ -177,7 +183,8 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
         if (!active) ...[
           const Text(
             'USB voice test sends your held microphone input to Sarvam. '
-            'Use a sample request and avoid sensitive information.',
+            'The 105B test also sends the transcript and verified Font size '
+            'data during the test. Use a sample request and avoid sensitive information.',
           ),
           TextField(
             controller: _voiceToken,
@@ -187,14 +194,12 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
             decoration: const InputDecoration(labelText: 'USB test token'),
           ),
           OutlinedButton(
-            onPressed: canStart
-                ? () {
-                    final token = _voiceToken.text.trim();
-                    _voiceToken.clear();
-                    _run('startVoice', {'token': token});
-                  }
-                : null,
+            onPressed: canStart ? () => _startUsbTest('startVoice') : null,
             child: const Text('Start Saaras voice test'),
+          ),
+          OutlinedButton(
+            onPressed: canStart ? () => _startUsbTest('startGuidance') : null,
+            child: const Text('Start 105B guidance test'),
           ),
         ],
         if (active) ...[
@@ -215,14 +220,18 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
               ),
             ),
           if (status['acceptsSample'] == true) ...[
-            const Text('Sample command: Increase Font size. No audio is recorded.'),
+            const Text(
+              'Sample command: Increase Font size. No audio is recorded.',
+            ),
             Semantics(
               button: true,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onLongPressStart: (_) => _beginSample(),
-                onLongPressEnd: (_) => unawaited(_finishSample(cancelled: false)),
-                onLongPressCancel: () => unawaited(_finishSample(cancelled: true)),
+                onLongPressEnd: (_) =>
+                    unawaited(_finishSample(cancelled: false)),
+                onLongPressCancel: () =>
+                    unawaited(_finishSample(cancelled: true)),
                 child: const Padding(
                   padding: EdgeInsets.all(16),
                   child: Text('Hold, then release to submit'),
@@ -230,13 +239,13 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
               ),
             ),
           ],
-          if (status['voiceMode'] != true)
+          if (status['voiceMode'] != true || status['guidanceMode'] == true)
             FilledButton(
-            onPressed: !_busy && status['ready'] == true
-                ? () => _run('openDisplay')
-                : null,
-            child: const Text('Open Display Settings'),
-          ),
+              onPressed: !_busy && status['ready'] == true
+                  ? () => _run('openDisplay')
+                  : null,
+              child: const Text('Open Display Settings'),
+            ),
           OutlinedButton(
             onPressed: _busy ? null : () => _run('stop'),
             child: const Text('Stop'),
@@ -257,8 +266,14 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
         if (status['voiceMode'] == true) ...[
           if (status['transcript'] case final String text when text.isNotEmpty)
             SelectableText(text),
+          if (status['guidanceMode'] == true)
+            Text(
+              'Font size increase verified  ${status['goalComplete'] == true ? 'Yes' : 'No'}',
+            ),
         ] else if (status['textOnly'] == true)
-          Text('Font size increase verified  ${status['goalComplete'] == true ? 'Yes' : 'No'}')
+          Text(
+            'Font size increase verified  ${status['goalComplete'] == true ? 'Yes' : 'No'}',
+          )
         else
           const Text('Audio stays on the phone and is discarded immediately.'),
       ],

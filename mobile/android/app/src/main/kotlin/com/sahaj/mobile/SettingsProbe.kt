@@ -139,7 +139,8 @@ class SettingsProbe : AccessibilityService() {
             setLayoutNodes(false)
             return
         }
-        val root = if (android.os.Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
+        val root = if (ProbeSession.guidanceMode) rootInActiveWindow
+            else if (android.os.Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
         if (root == null) {
             diagnostic("window=application root=missing")
             ProbeSession.identify(Screen.UNKNOWN)
@@ -173,6 +174,15 @@ class SettingsProbe : AccessibilityService() {
             shortcutObscuredTarget = obscured
             if (target == null) {
                 ProbeSession.noTarget()
+                return
+            }
+            if (ProbeSession.guidanceMode) {
+                val config = resources.configuration
+                val visible = !obscured && content.contains(target)
+                if (ProbeSession.observeGuidanceTarget(window.id, config.fontScale, config.densityDpi, visible) &&
+                    showHighlight(target, token, content, shortcut)) {
+                    ProbeSession.reportTarget(token)
+                }
                 return
             }
             if (obscured) {
@@ -317,6 +327,10 @@ class SettingsProbe : AccessibilityService() {
         val captionArea = Rect(bounds.left, bounds.top - captionHeight, bounds.right, bounds.top)
         val showCaption = text != null && content.contains(captionArea) &&
             shortcut?.let { Rect.intersects(it, captionArea) } != true
+        if (ProbeSession.guidanceMode && !showCaption) {
+            clearHighlight()
+            return false
+        }
         if (showCaption) region.top = captionArea.top
         val current = outline
         if (current != null && outlinedBounds == bounds && overlayBounds == region) {
@@ -329,7 +343,9 @@ class SettingsProbe : AccessibilityService() {
             ProbeSession.stop("The highlight could not be aligned.")
             return false
         }
-        if (current != null) ProbeSession.noTarget()
+        if (current != null) {
+            if (ProbeSession.guidanceMode) clearHighlight() else ProbeSession.noTarget()
+        }
         val manager = getSystemService(WindowManager::class.java)
         val params = WindowManager.LayoutParams(
             region.width(), region.height(), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,

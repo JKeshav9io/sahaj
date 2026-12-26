@@ -277,4 +277,71 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
+
+  testWidgets(
+    '105B guidance opens Settings only after the native goal is accepted',
+    (tester) async {
+      const channel = MethodChannel('com.sahaj.mobile/settings_probe');
+      const sampleToken = 'WidgetTestTokenOnly123456';
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var active = false;
+      var goalAccepted = false;
+      var opened = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'startGuidance':
+            expect(call.arguments, {'token': sampleToken});
+            active = true;
+            return null;
+          case 'openDisplay':
+            opened = true;
+            return null;
+          case 'status':
+            return {
+              'supported': true,
+              'accessibility': true,
+              'microphonePermission': true,
+              'notifications': true,
+              'active': active,
+              'voiceMode': active,
+              'guidanceMode': active,
+              'acceptsVoice': active,
+              'ready': goalAccepted,
+              'message': 'Guidance test',
+              'inspections': 0,
+              'audioFrames': 0,
+            };
+          default:
+            fail('Unexpected native call ${call.method}');
+        }
+      });
+      try {
+        await tester.pumpWidget(const SahajApp());
+        await tester.pump();
+        final field = find.byType(TextField);
+        await tester.ensureVisible(field);
+        await tester.enterText(field, sampleToken);
+        final start = find.text('Start 105B guidance test');
+        await tester.ensureVisible(start);
+        await tester.pumpAndSettle();
+        await tester.tap(start);
+        await tester.pumpAndSettle();
+
+        final open = find.widgetWithText(FilledButton, 'Open Display Settings');
+        expect(tester.widget<FilledButton>(open).onPressed, isNull);
+        expect(opened, isFalse);
+
+        goalAccepted = true;
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilledButton>(open).onPressed, isNotNull);
+        await tester.tap(open);
+        expect(opened, isTrue);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 }

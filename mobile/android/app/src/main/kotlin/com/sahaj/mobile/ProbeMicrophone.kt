@@ -97,7 +97,7 @@ class ProbeMicrophone : Service() {
 
     internal fun startCapture(voice: SaarasPress? = null): Boolean {
         if (ProbeSession.microphone !== this || capture != null) return false
-        if (voice == null && !ProbeSession.verified) return false
+        if (!ProbeSession.allowsCapture(voice)) return false
         val lease = RecorderLease.acquire() ?: return false
         var recorder: AudioRecord? = null
         try {

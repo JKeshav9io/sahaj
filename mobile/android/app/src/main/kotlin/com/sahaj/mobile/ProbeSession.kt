@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import org.json.JSONObject
 
 // Only fixed diagnostic categories, lifecycle reasons and numeric counters go here.
 private var logBudget = 120
@@ -32,6 +33,7 @@ internal object ProbeSession {
             microphone?.stopCapture()
         } finally {
             observer?.clearHighlight()
+            invalidateGuidanceScreen()
         }
     }
     val generation get() = life.generation
@@ -44,6 +46,13 @@ internal object ProbeSession {
     private var voicePress: SaarasPress? = null
     private var voiceTimeout: Runnable? = null
     private var transcript: String? = null
+    private var guidance: GuidanceState? = null
+    private var guidanceSocket: GuidanceConnection? = null
+    private var guidanceReady = false
+    private var guidanceRequest: Runnable? = null
+    private var guidanceRevision = 0L
+    val guidanceMode get() = guidance != null
+    private var mode = ProbeMode.DIAGNOSTIC
     private var textFlow: SettingsTextFlow? = null
     private var screenRevision = 0L
     val textOnly get() = textFlow != null
@@ -64,8 +73,9 @@ internal object ProbeSession {
         }
     }
 
-    fun start(activity: Context, textOnly: Boolean = false, token: String? = null) {
+    fun start(activity: Context, textOnly: Boolean = false, token: String? = null, guide: Boolean = false) {
         require(token == null || token.matches(Regex("[A-Za-z0-9]{24,128}"))) { "Enter the USB test token." }
+        require(!guide || token != null && !textOnly)
         check(microphone == null && !RecorderLease.busy) { "The previous test is still stopping." }
         check(isUnlocked(activity)) { "Unlock the phone before starting." }
         check(SettingsProbe.isEnabled(activity)) { "Enable the accessibility service first." }
@@ -75,6 +85,12 @@ internal object ProbeSession {
         voiceToken = token
         voiceCounter = 0
         transcript = null
+        mode = when {
+            guide -> ProbeMode.GUIDANCE
+            token != null -> ProbeMode.SAARAS
+            textOnly -> ProbeMode.TEXT
+            else -> ProbeMode.DIAGNOSTIC
+        }
         textFlow = if (textOnly) SettingsTextFlow() else null
         screenRevision = 0
         reachedTarget = false
@@ -82,6 +98,7 @@ internal object ProbeSession {
         audioFrames = 0
         message = "Waiting for the Stop notification."
         probeLog("session start id=$generation sdk=${Build.VERSION.SDK_INT} counters reset")
+        if (guide) connectGuidance(checkNotNull(token))
         handler.post(tick)
     }
 
@@ -105,7 +122,8 @@ internal object ProbeSession {
             if (reason != null) stop(reason)
             else if (starting && posted) {
                 life.ready()
-                message = if (voiceToken != null) "Hold to connect. Speak when the panel says Listening."
+                message = if (guidanceMode && !guidanceReady) "Connecting to the 105B guidance gateway."
+                else if (voiceToken != null) "Hold to connect. Speak when the panel says Listening."
                 else if (textOnly) "Hold to submit the sample Font size request." else "Pull down the notification shade and expand Sahaj Settings test under silent notifications. If Stop is missing, stop here."
                 probeLog("notification active with Stop id=$generation")
             }
@@ -119,12 +137,20 @@ internal object ProbeSession {
     fun visibleActivityLost() {
         textFlow?.cancelHeld()
         if (voicePress != null) cancelVoicePress("Voice input cancelled when Sahaj lost focus.")
+        val flow = guidance
+        if (life.phase == Phase.READY && flow?.intentPending == true) {
+            sendGuidance("guidance.cancel", flow.retire())
+            message = "Request cancelled. Hold to talk again."
+        }
     }
 
     fun beginVoice(): Map<String, Long> {
         val token = checkNotNull(voiceToken)
-        check(life.phase == Phase.READY && validate() && voicePress == null)
+        check(life.phase == Phase.READY && validate() && voicePress == null && (!guidanceMode || guidanceReady))
         val id = ++voiceCounter
+        guidance?.let {
+            check(sendGuidance("guidance.cancel", it.beginTurn(id))) { "Restart the guidance test." }
+        }
         val binding = VoicePress(1, id, id)
         val session = generation
         lateinit var press: SaarasPress
@@ -143,8 +169,14 @@ internal object ProbeSession {
             handler.post {
                 if (life.current(session) && voicePress === press && validate()) {
                     closeVoicePress()
-                    transcript = text
-                    message = "Final transcript received. Hold again or tap Stop."
+                    val flow = guidance
+                    if (flow != null) {
+                        message = "105B is checking the Font size request."
+                        sendGuidance("intent.request", flow.requestIntent(), JSONObject().put("text", text))
+                    } else {
+                        transcript = text
+                        message = "Final transcript received. Hold again or tap Stop."
+                    }
                     probeLog("voice final accepted turn=$id")
                 }
             }
@@ -220,7 +252,7 @@ internal object ProbeSession {
     }
 
     fun open(): Boolean {
-        if (voiceToken != null) return false
+        if (voiceToken != null && guidance?.goalAccepted != true) return false
         if (textFlow?.let { it.command == null } == true) return false
         if (!validate() || !life.open(SystemClock.elapsedRealtime())) return false
         message = "Waiting for Display Settings."
@@ -252,6 +284,101 @@ internal object ProbeSession {
         if (inspected == 1 || inspected % 20 == 0) probeLog("inspections=$inspected")
     }
 
+    private fun connectGuidance(token: String) {
+        val flow = GuidanceState(generation.toString()) { ++guidanceRevision }
+        guidance = flow
+        guidanceSocket = GuidanceConnection(token, opened = {
+            handler.post {
+                if (guidance === flow && active) {
+                    guidanceReady = true
+                    if (life.phase == Phase.READY) message = "Hold to ask to increase Font size."
+                }
+            }
+        }, received = { reply ->
+            handler.post {
+                if (guidance === flow && validate()) applyGuidanceReply(flow, reply)
+            }
+        }, failed = {
+            handler.post {
+                if (guidance === flow) stop("The 105B guidance connection closed. Restart the test to retry.")
+            }
+        })
+    }
+
+    private fun applyGuidanceReply(flow: GuidanceState, reply: GuidanceReply) {
+        when (reply.type) {
+            "intent.result" -> {
+                if (life.phase != Phase.READY || !flow.acceptIntent(reply.binding, checkNotNull(reply.decision))) return
+                probeLog("105B intent accepted turn=${reply.binding.turn} decision=${reply.decision}")
+                message = when (reply.decision) {
+                    "INCREASE_FONT_SIZE" -> "Tap Open Display Settings."
+                    "ASK_CLARIFICATION" -> "Do you mean text size or display size? Hold to say which one to increase."
+                    else -> "This test supports increasing Font size. Hold to try again."
+                }
+            }
+            "guidance.result" -> {
+                if (!observing || !flow.acceptGuide(reply.binding, reply.decision == "INCREASE_ONE_STEP")) return
+                if (reply.decision == "INCREASE_ONE_STEP") observer?.inspect()
+                else message = "Waiting for the Font size control."
+            }
+            "guidance.error" -> if (flow.failed(reply.binding)) {
+                message = "105B guidance is unavailable. Stop the test or retry the request in Sahaj."
+            }
+        }
+    }
+
+    private fun sendGuidance(kind: String, binding: GuidanceBinding, fields: JSONObject = JSONObject()): Boolean {
+        if (guidanceReady && guidanceSocket?.send(kind, binding, fields) == true) return true
+        stop("Could not send the 105B guidance request. Restart the test to retry.")
+        return false
+    }
+
+    private fun invalidateGuidanceScreen() {
+        val flow = guidance ?: return
+        if (!flow.observe(null)) return
+        cancelGuidanceWork(flow)
+    }
+
+    private fun cancelGuidanceWork(flow: GuidanceState) {
+        guidanceRequest?.let(handler::removeCallbacks)
+        guidanceRequest = null
+        val retired = flow.retire()
+        if (active) sendGuidance("guidance.cancel", retired)
+    }
+
+    fun observeGuidanceTarget(window: Int, scale: Float, density: Int, visible: Boolean): Boolean {
+        val flow = guidance ?: return false
+        if (!flow.goalAccepted || !observeVerifiedFontScale(generation, scale, density)) return false
+        val baseline = life.fontScaleBaseline ?: return false
+        if (!scale.isFinite() || scale <= 0) {
+            noTarget("Waiting for a valid Font size reading.")
+            return false
+        }
+        val evidence = FontSizeEvidence(window, baseline, scale, density, visible)
+        if (flow.observe(evidence)) {
+            observer?.clearHighlight()
+            cancelGuidanceWork(flow)
+            if (!active) return false
+            if (flow.progress == FontSizeProgress.COMPLETE) {
+                probeLog("105B font size increase verified")
+            } else if (visible && flow.progress == FontSizeProgress.INCREASE) {
+                val request = Runnable {
+                    guidanceRequest = null
+                    if (!observing || guidance !== flow || flow.target != evidence || !validate()) return@Runnable
+                    val binding = flow.requestGuide() ?: return@Runnable
+                    message = "105B is preparing Font size guidance."
+                    sendGuidance("guidance.request", binding, JSONObject().put("target_id", FONT_SIZE_TARGET)
+                        .put("baseline_font_scale", evidence.baseline).put("font_scale", evidence.scale))
+                }
+                guidanceRequest = request
+                handler.postDelayed(request, 300)
+            }
+            message = flow.caption ?: if (visible) "Checking the Font size control."
+                else "Font size is covered. Move the shortcut away to resume."
+        }
+        return active && flow.caption != null
+    }
+
     // The Settings window and semantic target were verified on this scan. An
     // occluded slider still provides evidence for the independent fontScale check.
     fun observeVerifiedFontScale(token: Long, scale: Float, densityDpi: Int): Boolean {
@@ -275,7 +402,7 @@ internal object ProbeSession {
         return true
     }
 
-    fun overlayCaption(): String? = when (textFlow?.progress) {
+    fun overlayCaption(): String? = if (guidanceMode) guidance?.caption else when (textFlow?.progress) {
         FontSizeProgress.INCREASE -> "Increase Font size one step."
         FontSizeProgress.DISPLAY_SIZE_CHANGED -> "Display size changed. Increase Font size."
         FontSizeProgress.FONT_SIZE_DECREASED -> "Font size decreased. Increase past the starting size."
@@ -288,7 +415,12 @@ internal object ProbeSession {
         if (!reachedTarget) probeLog("target verified")
         reachedTarget = true
         message = overlayCaption() ?: if (life.fontScaleChanged) "Font size change detected." else "Font size found. Speak briefly and adjust the slider."
-        if (!textOnly) microphone?.startCapture()
+        guidance?.confirmOverlay()?.let {
+            if (sendGuidance("guidance.accepted", it)) {
+                probeLog("105B guidance rendered turn=${it.turn} screen=${it.screenRevision} frames=$audioFrames")
+            }
+        }
+        if (mode.allowsCapture(false, life.phase)) microphone?.startCapture()
     }
 
     fun noTarget(reason: String = "Waiting for a verified font size control.") {
@@ -310,6 +442,13 @@ internal object ProbeSession {
     private fun finish(reason: String) {
         handler.removeCallbacks(tick)
         closeVoicePress()
+        val progress = guidance?.progress ?: textFlow?.progress
+        guidanceRequest?.let(handler::removeCallbacks)
+        guidanceRequest = null
+        guidanceSocket?.close()
+        guidanceSocket = null
+        guidance = null
+        guidanceReady = false
         voiceToken = null
         transcript = null
         try {
@@ -318,7 +457,7 @@ internal object ProbeSession {
             microphone?.removeNotification()
             app.stopService(Intent(app, ProbeMicrophone::class.java))
             message = reason
-            probeLog("session stop reason=$reason inspections=$inspected target=$reachedTarget changed=${life.fontScaleChanged} goalComplete=${textFlow?.progress == FontSizeProgress.COMPLETE} frames=$audioFrames")
+            probeLog("session stop reason=$reason inspections=$inspected target=$reachedTarget changed=${life.fontScaleChanged} goalComplete=${progress == FontSizeProgress.COMPLETE} frames=$audioFrames")
             if (microphone == null) life.closed()
         }
     }
@@ -333,6 +472,9 @@ internal object ProbeSession {
     fun hasMicrophone(app: Context): Boolean =
         app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    fun allowsCapture(voice: SaarasPress?): Boolean =
+        mode.allowsCapture(voice != null, life.phase) && (voice == null || voicePress === voice)
+
     fun isUnlocked(app: Context): Boolean =
         app.getSystemService(PowerManager::class.java).isInteractive &&
             !app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -343,14 +485,15 @@ internal object ProbeSession {
         "microphonePermission" to hasMicrophone(app),
         "notifications" to ProbeMicrophone.notificationsAllowed(app),
         "active" to active,
-        "ready" to (voiceToken == null && life.phase == Phase.READY &&
-            (textFlow?.let { it.command != null } ?: true)),
+        "ready" to (life.phase == Phase.READY && (guidance?.goalAccepted == true ||
+            voiceToken == null && (textFlow?.let { it.command != null } ?: true))),
         "voiceMode" to (voiceToken != null),
-        "acceptsVoice" to (life.phase == Phase.READY && voiceToken != null),
+        "guidanceMode" to guidanceMode,
+        "acceptsVoice" to (life.phase == Phase.READY && voiceToken != null && (!guidanceMode || guidanceReady)),
         "transcript" to (transcript ?: ""),
         "textOnly" to textOnly,
         "acceptsSample" to (life.phase == Phase.READY && textFlow?.let { it.command == null } == true),
-        "goalComplete" to (textFlow?.progress == FontSizeProgress.COMPLETE),
+        "goalComplete" to ((guidance?.progress ?: textFlow?.progress) == FontSizeProgress.COMPLETE),
         "targetVisible" to verified,
         "changeDetected" to life.fontScaleChanged,
         "inspections" to inspected,

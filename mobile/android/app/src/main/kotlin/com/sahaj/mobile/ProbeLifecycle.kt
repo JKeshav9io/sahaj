@@ -41,6 +41,14 @@ internal fun selectWindow(windows: List<WindowFacts>): Selection {
     return Selection.APPLICATION
 }
 
+internal enum class ProbeMode {
+    DIAGNOSTIC, TEXT, SAARAS, GUIDANCE;
+
+    fun allowsCapture(explicitPress: Boolean, phase: Phase): Boolean =
+        if (explicitPress) phase == Phase.READY && (this == SAARAS || this == GUIDANCE)
+        else this == DIAGNOSTIC && phase == Phase.VERIFIED_TARGET
+}
+
 /** Main-thread reducer. Time is elapsedRealtime, including screen-off time. */
 internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Unit) {
     var phase = Phase.IDLE

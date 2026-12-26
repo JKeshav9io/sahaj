@@ -42,7 +42,7 @@ class MainActivity : FlutterActivity() {
                             requestPermissions(permissions.toTypedArray(), 1)
                             result.success(null)
                         }
-                        "start", "startText", "startVoice" -> {
+                        "start", "startText", "startVoice", "startGuidance" -> {
                             check(hasWindowFocus()) { "Open Sahaj and try Start test again." }
                             check(Build.VERSION.SDK_INT >= 26) { "Use Android 8 or later." }
                             check(ProbeSession.hasMicrophone(this)) { "Allow microphone access first." }
@@ -56,10 +56,11 @@ class MainActivity : FlutterActivity() {
                                 "This phone does not expose the supported Android Display Settings app."
                             }
                             if (!ProbeSession.active) {
-                                val token = if (call.method == "startVoice") {
+                                val guide = call.method == "startGuidance"
+                                val token = if (call.method == "startVoice" || guide) {
                                     checkNotNull(call.argument<String>("token")) { "Enter the USB test token." }
                                 } else null
-                                ProbeSession.start(this, textOnly = call.method == "startText", token = token)
+                                ProbeSession.start(this, textOnly = call.method == "startText", token = token, guide = guide)
                                 try {
                                     startForegroundService(ProbeMicrophone.startIntent(this, ProbeSession.generation))
                                 } catch (exception: RuntimeException) {
@@ -99,7 +100,7 @@ class MainActivity : FlutterActivity() {
                                 result.success(null)
                                 return@setMethodCallHandler
                             }
-                            check(ProbeSession.open()) { "Wait for the Stop notification before opening Settings." }
+                            check(ProbeSession.open()) { "Start the test and wait until Open Display Settings is ready." }
                             try {
                                 startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).setPackage("com.android.settings"))
                             } catch (exception: RuntimeException) {

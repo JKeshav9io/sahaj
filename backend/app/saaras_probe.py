@@ -15,6 +15,9 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from .orchestration.guidance_session import run_guidance
+from .providers.sarvam.chat import MODELS, SarvamChat, client_for
+from .schemas.settings_guidance import MAX_MESSAGE_BYTES
 from .session_protocol import ClientFrames, ProtocolError
 
 LANGUAGES = frozenset({"auto", "hi-IN", "en-IN"})
@@ -107,7 +110,7 @@ async def run_turn(client: ServerConnection, provider) -> None:
 
 def process_request_for(token: str) -> Callable:
     def process_request(connection, request):
-        if request.path not in {f"/ptt?language={language}" for language in LANGUAGES}:
+        if request.path not in {"/guidance", *(f"/ptt?language={lang}" for lang in LANGUAGES)}:
             return connection.respond(HTTPStatus.NOT_FOUND, "Unsupported route\n")
         authorization = request.headers.get_all("Authorization")
         if len(authorization) != 1 or not secrets.compare_digest(
@@ -119,11 +122,27 @@ def process_request_for(token: str) -> Callable:
     return process_request
 
 
-async def serve_probe(key: str, token: str) -> None:
+async def serve_probe(key: str, token: str, model: str) -> None:
     active = False
+    guidance_active = False
 
     async def handler(client: ServerConnection) -> None:
-        nonlocal active
+        nonlocal active, guidance_active
+        if client.request.path == "/guidance":
+            if guidance_active:
+                await client.close(1013, "guidance_busy")
+                return
+            guidance_active = True
+            try:
+                async with client_for(key) as http:
+                    await run_guidance(
+                        client,
+                        SarvamChat(http, model).complete,
+                        lambda marker: print(marker, flush=True),
+                    )
+            finally:
+                guidance_active = False
+            return
         if active:
             await client.close(1013, "session_busy")
             return
@@ -186,7 +205,7 @@ async def serve_probe(key: str, token: str) -> None:
         PORT,
         process_request=process_request_for(token),
         compression=None,
-        max_size=1024,
+        max_size=MAX_MESSAGE_BYTES,
         max_queue=4,
         close_timeout=1,
     ) as server:
@@ -200,7 +219,10 @@ def main() -> None:
     token = os.getenv("SAHAJ_PTT_TOKEN", "")
     if not key or not 24 <= len(token) <= 128 or not token.isascii() or not token.isalnum():
         raise SystemExit("Set SARVAM_API_KEY and a 24-128 character alphanumeric SAHAJ_PTT_TOKEN.")
-    asyncio.run(serve_probe(key, token))
+    model = os.getenv("SAHAJ_GUIDANCE_MODEL", "sarvam-105b-conversations")
+    if model not in MODELS:
+        raise SystemExit("Set SAHAJ_GUIDANCE_MODEL to a supported 105B model.")
+    asyncio.run(serve_probe(key, token, model))
 
 
 if __name__ == "__main__":

@@ -69,6 +69,12 @@ The Saaras milestone is complete. The updated debug APK matched the installed Pi
 
 The updated code passed all five Flutter widget tests, including the original 800 × 600 permissions test and a 360 × 640 test with 200% text and a simulated keyboard. Flutter analysis and the debug build passed. The debug voice test connects only to Saaras. Day 2 remains in progress.
 
+## Isolated 105B guidance test
+
+Use the same USB tunnel, loopback gateway, and local token as the Saaras voice test. Restart the gateway after updating the backend. Set `SAHAJ_GUIDANCE_MODEL` to `sarvam-105b` or `sarvam-105b-conversations` to select a model. The conversations variant is the default until the paired live results are available. From `backend`, run `.\.venv\Scripts\python.exe -m scripts.benchmark_105b` to compare the models using synthetic requests.
+
+Tap **Start 105B guidance test** and hold to ask for larger text. After the goal is accepted, tap **Open Display Settings** and go to **Display size & text**. Sahaj displays a caption and outlines the verified Font size control. Make the change manually. Display size changes should keep the goal pending. After increasing Font size, restore its original value and use notification **Stop**. The microphone remains off in Settings. This slice uses captions and highlights, with Bulbul disconnected.
+
 ## Regression checks
 
 From this directory run the following with the existing Flutter toolchain and JDK 21.
