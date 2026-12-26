@@ -328,6 +328,7 @@ class SettingsProbe : AccessibilityService() {
         val showCaption = text != null && content.contains(captionArea) &&
             shortcut?.let { Rect.intersects(it, captionArea) } != true
         if (ProbeSession.guidanceMode && !showCaption) {
+            ProbeSession.acceptedOverlayLost()
             clearHighlight()
             return false
         }
@@ -335,7 +336,10 @@ class SettingsProbe : AccessibilityService() {
         val current = outline
         if (current != null && outlinedBounds == bounds && overlayBounds == region) {
             caption?.let { if (it.text != text) it.text = text }
-            if (!current.isAttachedToWindow || !current.isLaidOut) return false
+            if (!current.isAttachedToWindow || !current.isLaidOut) {
+                ProbeSession.acceptedOverlayLost()
+                return false
+            }
             val location = IntArray(2)
             current.getLocationOnScreen(location)
             if (location[0] == region.left && location[1] == region.top &&
@@ -344,6 +348,7 @@ class SettingsProbe : AccessibilityService() {
             return false
         }
         if (current != null) {
+            if (ProbeSession.acceptedOverlayLost()) return false
             if (ProbeSession.guidanceMode) clearHighlight() else ProbeSession.noTarget()
         }
         val manager = getSystemService(WindowManager::class.java)

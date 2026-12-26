@@ -55,10 +55,39 @@ Each message carries `v: 1`, `type`, `session_id` (decimal string), `epoch` (res
 | `intent.request` | `text`, the accepted Saaras final, up to 1,024 characters. |
 | `intent.result` | `decision`, one of `INCREASE_FONT_SIZE`, `ASK_CLARIFICATION` or `OUT_OF_SCOPE`. |
 | `guidance.request` | `target_id: font_size`, `baseline_font_scale`, `font_scale`. Send only for a live eligible target, after an accepted goal. |
-| `guidance.result` | `decision: INCREASE_ONE_STEP`, `target_id: font_size`, `expected_outcome: FONT_SCALE_INCREASE`, or `decision: WAIT` with the latter fields null. |
+| `guidance.result` | `decision: INCREASE_ONE_STEP`, `target_id: font_size`, `expected_outcome: FONT_SCALE_INCREASE`, `instruction: Increase Font size one step.`, or `decision: WAIT` with null target/outcome and no instruction. |
 | `guidance.cancel` | No extra fields. Retires prior work on the socket. |
 | `guidance.accepted` | No extra fields. Acknowledges the current model proposal after native overlay verification. |
 | `guidance.rejected` | No extra fields. Retires an acknowledgement for a rejected proposal. |
 | `guidance.error` | No extra fields. Provider or proposal validation failure. |
+
+### Accepted guidance playback
+
+Only an exact current `guidance.accepted` may consume the pending proposal and start one
+Bulbul request for its stored instruction. The accepted guidance binding identifies the output
+generation. Each output control uses the full guidance binding above and travels over `/guidance`.
+
+| Message | Additional fields |
+| --- | --- |
+| `audio.output.start` (server) | `stream_id` (positive uint32 unique on this socket), `encoding: pcm_s16le`, `sample_rate: 16000`, `channels: 1`, `chunk_bytes: 640`. |
+| `audio.output.ack` (client) | `stream_id`, `sequence` through the last chunk fully queued to the audio device. |
+| `audio.output.end` (server) | `stream_id`, `chunks`, `pcm_bytes`. |
+| `audio.output.error` (server) | `stream_id` or null before start, `category` set to `timeout` or `provider`. |
+| `audio.output.cancel` (client) | `stream_id`. Stops a failed local stream while allowing its current caption to remain. |
+
+Output binary messages begin with a 10-byte header: version (uint8, 1), kind
+(uint8, 2), stream ID (uint32, big-endian), sequence (uint32, big-endian, starting
+at zero). The payload is signed PCM16 little-endian, mono at 16 kHz. Every
+chunk carries 640 PCM bytes except a final chunk, which may carry fewer positive,
+even bytes. The 12-chunk send window limits unacknowledged output. Total PCM is
+capped at 256,000 bytes. The first usable PCM has a five-second startup deadline.
+After startup, a two-second timeout bounds the next PCM read or a wait for window
+capacity. Total synthesis is bounded by twelve seconds.
+
+Successful end drains through the last rendered sample before releasing playback.
+Cancellation, errors and invalidation discard queued samples immediately. Drop stale
+frames and callbacks using the connection, guidance binding and stream ID. Disconnect
+discards in-flight output. The Saaras input contract and its binary format still apply
+only to `/ptt`.
 
 Only one model request runs per guidance connection. Kotlin owns the native session, current screen and result rendering. Invalidate local replies before cancelling backend work. Stop closes the guidance socket. Settings snapshots settle for 300 ms and include only primitive verified Font size evidence. Kotlin checks the live target on the current window before rendering. A model decision has no device action or completion authority. [Shared guidance fixture](settings-guidance-v1.properties)

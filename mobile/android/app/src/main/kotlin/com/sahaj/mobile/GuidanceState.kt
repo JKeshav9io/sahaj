@@ -24,7 +24,9 @@ internal class GuidanceState(private val session: String, private val nextRevisi
     private var revision = 0L
     private var pending: GuidanceBinding? = null
     private var proposal: GuidanceBinding? = null
+    private var instruction: String? = null
     private var acknowledged = false
+    val overlayAccepted get() = acknowledged
     private val progressCheck = FontSizeProgressCheck()
     var target: FontSizeEvidence? = null
         private set
@@ -34,7 +36,7 @@ internal class GuidanceState(private val session: String, private val nextRevisi
     val progress get() = progressCheck.progress
     val caption: String?
         get() = if (target?.visible != true) null else when (progress) {
-            FontSizeProgress.INCREASE -> if (proposal != null) "Increase Font size one step." else null
+            FontSizeProgress.INCREASE -> instruction
             FontSizeProgress.DISPLAY_SIZE_CHANGED -> "Display size changed. Increase Font size."
             FontSizeProgress.FONT_SIZE_DECREASED -> "Font size decreased. Increase past the starting size."
             FontSizeProgress.COMPLETE -> "Font size increased. Use Stop when ready."
@@ -53,18 +55,21 @@ internal class GuidanceState(private val session: String, private val nextRevisi
         if (target == evidence) return false
         target = evidence
         revision = nextRevision()
-        pending = null
-        proposal = null
-        acknowledged = false
+        clearProposal()
         if (evidence != null) progressCheck.observe(evidence.baseline, evidence.scale, evidence.density)
         return true
     }
 
     fun retire(): GuidanceBinding {
+        clearProposal()
+        return nextBinding()
+    }
+
+    private fun clearProposal() {
         pending = null
         proposal = null
+        instruction = null
         acknowledged = false
-        return nextBinding()
     }
 
     fun requestGuide(): GuidanceBinding? {
@@ -79,11 +84,13 @@ internal class GuidanceState(private val session: String, private val nextRevisi
         return true
     }
 
-    fun acceptGuide(binding: GuidanceBinding, increase: Boolean): Boolean {
+    fun acceptGuide(binding: GuidanceBinding, instruction: String?): Boolean {
         if (intentPending || binding != pending || target?.visible != true || !goalAccepted ||
             binding.screenRevision != revision || progress != FontSizeProgress.INCREASE) return false
+        if (instruction != null && instruction != FONT_SIZE_INSTRUCTION) return false
         pending = null
-        proposal = if (increase) binding else null
+        proposal = if (instruction != null) binding else null
+        this.instruction = instruction
         return true
     }
 

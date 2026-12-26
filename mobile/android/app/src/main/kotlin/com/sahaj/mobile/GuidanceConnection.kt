@@ -5,14 +5,21 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-internal data class GuidanceReply(val type: String, val binding: GuidanceBinding, val decision: String?)
+internal const val FONT_SIZE_INSTRUCTION = "Increase Font size one step."
+
+internal data class GuidanceReply(
+    val type: String, val binding: GuidanceBinding, val decision: String?, val instruction: String?,
+)
 
 /** Authentication and transport only. Session state is owned by the main thread. */
 internal class GuidanceConnection(
     token: String,
+    val source: Any,
+    player: GuidancePlayer,
     opened: () -> Unit,
     received: (GuidanceReply) -> Unit,
     failed: () -> Unit,
@@ -24,16 +31,38 @@ internal class GuidanceConnection(
             override fun onOpen(webSocket: WebSocket, response: Response) = opened()
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val reply = if (text.length <= 8192) parse(text) else null
-                if (reply == null) {
-                    webSocket.cancel()
-                    failed()
-                } else received(reply)
+                val message = if (text.length <= 8192 && text.toByteArray().size <= 8192)
+                    parseObject(text) else null
+                val binding = message?.let(::binding)
+                if (message != null && binding != null) {
+                    if (audio(message, binding, player, source)) return
+                    val reply = parse(message, binding)
+                    if (reply != null) {
+                        received(reply)
+                        return
+                    }
+                }
+                webSocket.cancel()
+                disconnected()
             }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = failed()
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = failed()
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = failed()
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (bytes.size in 10..8192) {
+                    player.binary(source, bytes.toByteArray())
+                } else {
+                    webSocket.cancel()
+                    disconnected()
+                }
+            }
+
+            private fun disconnected() {
+                player.disconnected(source)
+                failed()
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = disconnected()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = disconnected()
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = disconnected()
         },
     )
 
@@ -51,24 +80,59 @@ internal class GuidanceConnection(
         val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).build()
 
-        fun parse(text: String): GuidanceReply? {
-            val message = try { JSONObject(text) } catch (_: org.json.JSONException) { return null }
-            fun integer(key: String): Long? = when (val value = message.opt(key)) {
-                is Int -> value.toLong()
-                is Long -> value
-                else -> null
-            }
-            if (integer("v") != 1L) return null
-            val binding = GuidanceBinding(
+        fun parseObject(text: String) = try { JSONObject(text) } catch (_: org.json.JSONException) { null }
+
+        fun JSONObject.integer(key: String): Long? = when (val value = opt(key)) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }
+
+        fun binding(message: JSONObject): GuidanceBinding? {
+            if (message.integer("v") != 1L) return null
+            return GuidanceBinding(
                 message.opt("session_id") as? String ?: return null,
-                integer("epoch") ?: return null,
-                integer("turn_id") ?: return null,
-                integer("goal_revision") ?: return null,
-                integer("screen_revision") ?: return null,
-                integer("generation") ?: return null,
+                message.integer("epoch") ?: return null,
+                message.integer("turn_id") ?: return null,
+                message.integer("goal_revision") ?: return null,
+                message.integer("screen_revision") ?: return null,
+                message.integer("generation") ?: return null,
             )
+        }
+
+        fun audio(message: JSONObject, binding: GuidanceBinding, player: GuidancePlayer, source: Any): Boolean {
+            val id = message.integer("stream_id")?.takeIf { it in 1..0xffffffffL }
+            when (message.opt("type")) {
+                "audio.output.start" -> {
+                    if (id == null || message.length() != 13 || message.opt("encoding") != "pcm_s16le" ||
+                        message.integer("sample_rate") != 16000L || message.integer("channels") != 1L ||
+                        message.integer("chunk_bytes") != OUTPUT_CHUNK_BYTES.toLong()
+                    ) return false
+                    player.start(source, binding, id)
+                }
+                "audio.output.end" -> {
+                    val chunks = message.integer("chunks") ?: return false
+                    val bytes = message.integer("pcm_bytes") ?: return false
+                    if (id == null || message.length() != 11 || chunks !in 1..400L ||
+                        bytes !in 2..OUTPUT_MAX_BYTES.toLong() || bytes % 2L != 0L
+                    ) return false
+                    player.end(source, binding, id, chunks.toInt(), bytes.toInt())
+                }
+                "audio.output.error" -> {
+                    if (message.length() != 10 || (id == null && message.opt("stream_id") !== JSONObject.NULL) ||
+                        message.opt("category") !in setOf("timeout", "provider")
+                    ) return false
+                    player.error(source, binding, id)
+                }
+                else -> return false
+            }
+            return true
+        }
+
+        fun parse(message: JSONObject, binding: GuidanceBinding): GuidanceReply? {
             val type = message.opt("type") as? String ?: return null
             val decision = message.opt("decision") as? String
+            val instruction = message.opt("instruction") as? String
             val extra = when (type) {
                 "intent.result" -> {
                     if (decision !in setOf("INCREASE_FONT_SIZE", "ASK_CLARIFICATION", "OUT_OF_SCOPE")) return null
@@ -78,17 +142,19 @@ internal class GuidanceConnection(
                     val target = message.opt("target_id")
                     val outcome = message.opt("expected_outcome")
                     if (decision == "INCREASE_ONE_STEP") {
-                        if (target != FONT_SIZE_TARGET || outcome != "FONT_SCALE_INCREASE") return null
+                        if (target != FONT_SIZE_TARGET || outcome != "FONT_SCALE_INCREASE" ||
+                            instruction != FONT_SIZE_INSTRUCTION
+                        ) return null
                     } else if (decision != "WAIT" || target !== JSONObject.NULL || outcome !== JSONObject.NULL) {
                         return null
                     }
-                    3
+                    if (decision == "INCREASE_ONE_STEP") 4 else 3
                 }
                 "guidance.error" -> 0
                 else -> return null
             }
             if (message.length() != 8 + extra) return null
-            return GuidanceReply(type, binding, decision)
+            return GuidanceReply(type, binding, decision, instruction)
         }
     }
 }

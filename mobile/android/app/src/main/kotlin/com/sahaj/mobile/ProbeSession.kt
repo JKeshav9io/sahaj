@@ -27,7 +27,9 @@ private var logBudget = 120
 internal object ProbeSession {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var app: Context
+    private val player = GuidancePlayer(log = ::probeLog)
     private val life = ProbeLifecycle(SystemClock.elapsedRealtimeNanos()) {
+        player.retire()
         try {
             closeVoicePress()
             microphone?.stopCapture()
@@ -149,6 +151,7 @@ internal object ProbeSession {
         check(life.phase == Phase.READY && validate() && voicePress == null && (!guidanceMode || guidanceReady))
         val id = ++voiceCounter
         guidance?.let {
+            player.retire()
             check(sendGuidance("guidance.cancel", it.beginTurn(id))) { "Restart the guidance test." }
         }
         val binding = VoicePress(1, id, id)
@@ -287,7 +290,7 @@ internal object ProbeSession {
     private fun connectGuidance(token: String) {
         val flow = GuidanceState(generation.toString()) { ++guidanceRevision }
         guidance = flow
-        guidanceSocket = GuidanceConnection(token, opened = {
+        guidanceSocket = GuidanceConnection(token, Any(), player, opened = {
             handler.post {
                 if (guidance === flow && active) {
                     guidanceReady = true
@@ -317,7 +320,7 @@ internal object ProbeSession {
                 }
             }
             "guidance.result" -> {
-                if (!observing || !flow.acceptGuide(reply.binding, reply.decision == "INCREASE_ONE_STEP")) return
+                if (!observing || !flow.acceptGuide(reply.binding, reply.instruction)) return
                 if (reply.decision == "INCREASE_ONE_STEP") observer?.inspect()
                 else message = "Waiting for the Font size control."
             }
@@ -340,6 +343,7 @@ internal object ProbeSession {
     }
 
     private fun cancelGuidanceWork(flow: GuidanceState) {
+        player.retire()
         guidanceRequest?.let(handler::removeCallbacks)
         guidanceRequest = null
         val retired = flow.retire()
@@ -356,8 +360,8 @@ internal object ProbeSession {
         }
         val evidence = FontSizeEvidence(window, baseline, scale, density, visible)
         if (flow.observe(evidence)) {
-            observer?.clearHighlight()
             cancelGuidanceWork(flow)
+            observer?.clearHighlight()
             if (!active) return false
             if (flow.progress == FontSizeProgress.COMPLETE) {
                 probeLog("105B font size increase verified")
@@ -416,6 +420,12 @@ internal object ProbeSession {
         reachedTarget = true
         message = overlayCaption() ?: if (life.fontScaleChanged) "Font size change detected." else "Font size found. Speak briefly and adjust the slider."
         guidance?.confirmOverlay()?.let {
+            val connection = guidanceSocket ?: return
+            player.arm(connection.source, it, ack = { stream, sequence ->
+                connection.send("audio.output.ack", it, JSONObject().put("stream_id", stream).put("sequence", sequence))
+            }, cancel = { stream ->
+                connection.send("audio.output.cancel", it, JSONObject().put("stream_id", stream))
+            })
             if (sendGuidance("guidance.accepted", it)) {
                 probeLog("105B guidance rendered turn=${it.turn} screen=${it.screenRevision} frames=$audioFrames")
             }
@@ -426,6 +436,12 @@ internal object ProbeSession {
     fun noTarget(reason: String = "Waiting for a verified font size control.") {
         life.target(generation, false)
         if (life.phase == Phase.NAVIGATING) message = reason
+    }
+
+    fun acceptedOverlayLost(): Boolean {
+        if (guidance?.overlayAccepted != true) return false
+        noTarget()
+        return true
     }
 
     fun notificationStop(token: Long, dismissed: Boolean) {
@@ -440,6 +456,7 @@ internal object ProbeSession {
     }
 
     private fun finish(reason: String) {
+        player.retire()
         handler.removeCallbacks(tick)
         closeVoicePress()
         val progress = guidance?.progress ?: textFlow?.progress

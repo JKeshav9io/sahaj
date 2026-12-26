@@ -6,10 +6,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from app.orchestration import guidance_session
 from app.orchestration.guidance_session import run_guidance
+from app.providers.sarvam.bulbul import BulbulConfig, SarvamBulbul
 from app.providers.sarvam.chat import ProviderError, SarvamChat
 from app.reasoning.settings_guidance import classify_intent, propose_guidance
-from app.schemas.settings_guidance import IDENTIFIERS, Request
+from app.schemas.settings_guidance import IDENTIFIERS, OUTPUT_CHUNK_BYTES, OUTPUT_WINDOW, Request
 from app.session_protocol import ProtocolError
 from scripts import benchmark_105b
 
@@ -130,7 +132,197 @@ class GuidanceSocket:
             yield item
 
     async def send(self, data):
-        await self.sent.put(json.loads(data))
+        await self.sent.put(json.loads(data) if isinstance(data, str) else data)
+
+
+async def request_playable(client, generation=2):
+    await client.incoming.put(
+        wire("intent.request", generation=1, screen_revision=0, text="Larger text")
+    )
+    assert (await client.sent.get())["type"] == "intent.result"
+    await client.incoming.put(wire("guidance.request", generation=generation, **EVIDENCE))
+    reply = await client.sent.get()
+    assert reply["instruction"] == FIXTURE["instruction"]
+
+
+async def complete_font_size(name, _schema, _messages):
+    return json.dumps({"decision": FIXTURE["intent"]} if name == "settings_intent" else PROPOSAL)
+
+
+def test_only_current_acceptance_speaks_once_then_ends():
+    async def scenario():
+        client = GuidanceSocket()
+        calls = []
+
+        async def synthesize(text):
+            calls.append(text)
+            yield bytes.fromhex("3412cced")
+
+        running = asyncio.create_task(
+            run_guidance(client, complete_font_size, synthesize=synthesize)
+        )
+        await request_playable(client)
+        await client.incoming.put(wire("guidance.accepted", generation=1))
+        await asyncio.sleep(0)
+        assert calls == []
+        await client.incoming.put(wire("guidance.accepted", generation=2))
+        await client.incoming.put(wire("guidance.accepted", generation=2))
+        start = await client.sent.get()
+        assert start["type"] == "audio.output.start"
+        assert start["generation"] == 2
+        assert (await client.sent.get()).hex() == FIXTURE["output_chunk_hex"]
+        end = await client.sent.get()
+        assert end["type"] == "audio.output.end"
+        assert (end["chunks"], end["pcm_bytes"]) == (1, 4)
+        await client.incoming.put(None)
+        await running
+        assert calls == [FIXTURE["instruction"]]
+        assert client.sent.empty()
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+@pytest.mark.parametrize("retire", ["guidance.cancel", "disconnect"])
+def test_output_window_and_retirement(retire):
+    async def scenario():
+        client = GuidanceSocket()
+        closed = asyncio.Event()
+        reads = 0
+
+        async def synthesize(_text):
+            nonlocal reads
+            try:
+                while True:
+                    reads += 1
+                    yield bytes(OUTPUT_CHUNK_BYTES)
+            finally:
+                closed.set()
+
+        running = asyncio.create_task(
+            run_guidance(client, complete_font_size, synthesize=synthesize)
+        )
+        await request_playable(client)
+        await client.incoming.put(wire("guidance.accepted", generation=2))
+        assert (await client.sent.get())["type"] == "audio.output.start"
+        for _ in range(OUTPUT_WINDOW):
+            assert isinstance(await client.sent.get(), bytes)
+        assert reads == OUTPUT_WINDOW
+        await client.incoming.put(wire("audio.output.ack", generation=2, stream_id=1, sequence=0))
+        assert isinstance(await client.sent.get(), bytes)
+        assert reads == OUTPUT_WINDOW + 1
+        if retire == "guidance.cancel":
+            await client.incoming.put(wire(retire, generation=3))
+            await closed.wait()
+        await client.incoming.put(None)
+        await running
+        assert closed.is_set() and client.sent.empty()
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_startup_budget_is_separate_from_stall(monkeypatch):
+    monkeypatch.setattr(guidance_session, "START_SECONDS", 0.8)
+    monkeypatch.setattr(guidance_session, "STALL_SECONDS", 0.03)
+
+    async def scenario():
+        client = GuidanceSocket()
+
+        async def synthesize(_text):
+            await asyncio.sleep(0.06)
+            yield bytes(OUTPUT_CHUNK_BYTES)
+            await asyncio.Event().wait()
+
+        running = asyncio.create_task(
+            run_guidance(client, complete_font_size, synthesize=synthesize)
+        )
+        await request_playable(client)
+        await client.incoming.put(wire("guidance.accepted", generation=2))
+        assert (await client.sent.get())["type"] == "audio.output.start"
+        assert isinstance(await client.sent.get(), bytes)
+        error = await client.sent.get()
+        assert (error["type"], error["stream_id"], error["category"]) == (
+            "audio.output.error",
+            1,
+            "timeout",
+        )
+        await client.incoming.put(None)
+        await running
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_synthesis_failure_keeps_guidance_socket_available(started):
+    async def scenario():
+        client = GuidanceSocket()
+
+        async def synthesize(_text):
+            if started:
+                yield bytes(OUTPUT_CHUNK_BYTES)
+            raise ProviderError("provider_http_400")
+
+        running = asyncio.create_task(
+            run_guidance(client, complete_font_size, synthesize=synthesize)
+        )
+        await request_playable(client)
+        await client.incoming.put(wire("guidance.accepted", generation=2))
+        if started:
+            assert (await client.sent.get())["type"] == "audio.output.start"
+            assert isinstance(await client.sent.get(), bytes)
+        error = await client.sent.get()
+        assert error["type"] == "audio.output.error"
+        assert error["generation"] == 2
+        assert error["stream_id"] == (1 if started else None)
+        assert error["category"] == "provider"
+        await client.incoming.put(wire("guidance.request", generation=3, **EVIDENCE))
+        assert (await client.sent.get())["instruction"] == FIXTURE["instruction"]
+        await client.incoming.put(wire("guidance.rejected", generation=3))
+        await client.incoming.put(wire("guidance.accepted", generation=3))
+        await client.incoming.put(None)
+        await running
+        assert client.sent.empty()
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_bulbul_adapter_aligns_split_pcm_and_closes_http_stream():
+    class SplitBody(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b"\x01"
+            yield bytes(638)
+            yield b"\x02\x03\x04"
+
+        async def aclose(self):
+            self.closed = True
+
+    async def scenario():
+        body = SplitBody()
+
+        def handle(request):
+            assert request.url.path == "/text-to-speech/stream"
+            assert json.loads(request.content) == {
+                "text": FIXTURE["instruction"],
+                "model": "bulbul:v4-flash",
+                "speaker": "simran_en_customer",
+                "language_code": "en-IN",
+                "speech_sample_rate": 16000,
+                "output_audio_codec": "linear16",
+            }
+            return httpx.Response(200, headers={"Content-Type": "audio/pcm"}, stream=body)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), base_url="https://example.invalid"
+        ) as http:
+            provider = SarvamBulbul(
+                http, BulbulConfig("bulbul:v4-flash", "simran_en_customer", "en-IN")
+            )
+            chunks = [chunk async for chunk in provider.pcm(FIXTURE["instruction"])]
+            assert chunks == [b"\x01" + bytes(638) + b"\x02", b"\x03\x04"]
+            assert body.closed
+
+    asyncio.run(scenario())
 
 
 def test_fake_provider_session_rebinds_same_screen_and_cancels_on_disconnect():

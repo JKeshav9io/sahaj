@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -20,6 +21,11 @@ class Guidance(StrEnum):
 
 FONT_SIZE = "font_size"
 FONT_SCALE_INCREASE = "FONT_SCALE_INCREASE"
+FONT_SIZE_INSTRUCTION = "Increase Font size one step."
+OUTPUT_HEADER = struct.Struct(">BBII")
+OUTPUT_CHUNK_BYTES = 640
+OUTPUT_WINDOW = 12
+OUTPUT_MAX_BYTES = 256_000
 MAX_MESSAGE_BYTES = 8192
 IDENTIFIERS = ("epoch", "turn_id", "goal_revision", "screen_revision", "generation")
 
@@ -87,6 +93,8 @@ class Request:
             "guidance.cancel": set(),
             "guidance.accepted": set(),
             "guidance.rejected": set(),
+            "audio.output.ack": {"stream_id", "sequence"},
+            "audio.output.cancel": {"stream_id"},
         }.get(kind)
         if (
             extra is None
@@ -113,4 +121,14 @@ class Request:
             )
             if evidence["target_id"] != FONT_SIZE:
                 raise ProtocolError("invalid_guidance_target")
+        elif kind in ("audio.output.ack", "audio.output.cancel"):
+            stream = evidence["stream_id"]
+            sequence = evidence.get("sequence", 0)
+            if (
+                type(stream) is not int
+                or not 1 <= stream < 2**32
+                or type(sequence) is not int
+                or not 0 <= sequence < OUTPUT_MAX_BYTES // OUTPUT_CHUNK_BYTES
+            ):
+                raise ProtocolError("invalid_output_control")
         return cls(kind, binding, evidence)

@@ -16,6 +16,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from .orchestration.guidance_session import run_guidance
+from .providers.sarvam.bulbul import BulbulConfig, SarvamBulbul
 from .providers.sarvam.chat import MODELS, SarvamChat, client_for
 from .schemas.settings_guidance import MAX_MESSAGE_BYTES
 from .session_protocol import ClientFrames, ProtocolError
@@ -122,7 +123,7 @@ def process_request_for(token: str) -> Callable:
     return process_request
 
 
-async def serve_probe(key: str, token: str, model: str) -> None:
+async def serve_probe(key: str, token: str, model: str, bulbul: BulbulConfig) -> None:
     active = False
     guidance_active = False
 
@@ -139,6 +140,7 @@ async def serve_probe(key: str, token: str, model: str) -> None:
                         client,
                         SarvamChat(http, model).complete,
                         lambda marker: print(marker, flush=True),
+                        synthesize=SarvamBulbul(http, bulbul).pcm,
                     )
             finally:
                 guidance_active = False
@@ -222,7 +224,11 @@ def main() -> None:
     model = os.getenv("SAHAJ_GUIDANCE_MODEL", "sarvam-105b-conversations")
     if model not in MODELS:
         raise SystemExit("Set SAHAJ_GUIDANCE_MODEL to a supported 105B model.")
-    asyncio.run(serve_probe(key, token, model))
+    try:
+        bulbul = BulbulConfig.from_env()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    asyncio.run(serve_probe(key, token, model, bulbul))
 
 
 if __name__ == "__main__":
