@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import 'settings_probe_panel.dart';
 
 void main() {
   runApp(const SahajApp());
@@ -25,13 +28,30 @@ class SahajHomePage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Sahaj')),
       body: const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
+        child: Padding(padding: EdgeInsets.all(24), child: _HomeContent()),
+      ),
+    );
+  }
+}
+
+class _HomeContent extends StatelessWidget {
+  const _HomeContent();
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
             'A little help finding your way around your phone.',
             textAlign: TextAlign.center,
           ),
-        ),
+          if (kDebugMode &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android)
+            const SettingsProbePanel(),
+        ],
       ),
     );
   }
