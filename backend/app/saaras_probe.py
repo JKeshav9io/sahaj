@@ -1,0 +1,207 @@
+"""USB-only authenticated Saaras PTT gateway for the debug milestone."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+from collections.abc import Callable
+from http import HTTPStatus
+from urllib.parse import urlencode
+
+from dotenv import load_dotenv
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from .session_protocol import ClientFrames, ProtocolError
+
+LANGUAGES = frozenset({"auto", "hi-IN", "en-IN"})
+PORT = 8765
+TURN_SECONDS = 25
+FINAL_SECONDS = 6
+MAX_AUDIO_FRAMES = 1000
+
+
+async def run_turn(client: ServerConnection, provider) -> None:
+    frames = ClientFrames()
+    first = await asyncio.wait_for(client.recv(), 5)
+    if not isinstance(first, str) or frames.control(first) != "turn.begin":
+        raise ProtocolError("expected_turn_begin")
+    binding = {
+        "v": 1,
+        "epoch": frames.epoch,
+        "turn_id": frames.turn_id,
+        "stream_id": frames.stream_id,
+    }
+
+    async def send_provider(kind: str) -> None:
+        await provider.send(json.dumps({"event": kind}))
+
+    async def receive_ready() -> None:
+        first_event = json.loads(await provider.recv())
+        if first_event.get("event") != "session.begin":
+            raise ProtocolError("provider_not_ready")
+        await send_provider("speech_start")
+        await client.send(json.dumps({**binding, "type": "turn.ready"}))
+
+    released = asyncio.Event()
+
+    async def input_frames() -> None:
+        async for message in client:
+            if isinstance(message, bytes):
+                if frames.next_sequence >= MAX_AUDIO_FRAMES:
+                    raise ProtocolError("audio_limit")
+                await provider.send(bytes(frames.audio(message)))
+                continue
+            event = frames.control(message)
+            if event in ("turn.cancel", "session.stop"):
+                return
+            if event != "turn.end":
+                raise ProtocolError("one_press_per_connection")
+            if frames.next_sequence == 0:
+                raise ProtocolError("empty_turn")
+            released.set()
+            await send_provider("speech_end")
+
+    async def one_final() -> str:
+        async for message in provider:
+            event = json.loads(message)
+            if event.get("event") == "error" and event.get("is_fatal") is True:
+                raise ProtocolError("provider_error")
+            if event.get("event") == "transcript.final" and released.is_set():
+                text = event.get("text")
+                if isinstance(text, str) and 0 < len(text.strip()) <= 1024:
+                    return text.strip()
+                raise ProtocolError("empty_or_invalid_final")
+        raise ProtocolError("provider_closed")
+
+    async with asyncio.timeout(TURN_SECONDS):
+        await receive_ready()
+        tasks = [
+            asyncio.create_task(input_frames()),
+            asyncio.create_task(one_final()),
+            asyncio.create_task(released.wait()),
+        ]
+        try:
+            receive, final, release = tasks
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if release in done and receive not in done and final not in done:
+                done, _ = await asyncio.wait(
+                    (receive, final), timeout=FINAL_SECONDS, return_when=asyncio.FIRST_COMPLETED
+                )
+                if not done:
+                    raise ProtocolError("final_timeout")
+            # A cancellation or disconnect that completed with the result wins.
+            if receive in done:
+                receive.result()
+                return
+            text = final.result()
+            await client.send(json.dumps({**binding, "type": "transcript.final", "text": text}))
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def process_request_for(token: str) -> Callable:
+    def process_request(connection, request):
+        if request.path not in {f"/ptt?language={language}" for language in LANGUAGES}:
+            return connection.respond(HTTPStatus.NOT_FOUND, "Unsupported route\n")
+        authorization = request.headers.get_all("Authorization")
+        if len(authorization) != 1 or not secrets.compare_digest(
+            authorization[0].encode(), f"Bearer {token}".encode()
+        ):
+            return connection.respond(HTTPStatus.UNAUTHORIZED, "Authorization required\n")
+        return None
+
+    return process_request
+
+
+async def serve_probe(key: str, token: str) -> None:
+    active = False
+
+    async def handler(client: ServerConnection) -> None:
+        nonlocal active
+        if active:
+            await client.close(1013, "session_busy")
+            return
+        active = True
+        language = client.request.path.split("=", 1)[1]
+        params = urlencode(
+            {
+                "model": "saaras:v4",
+                "language_code": language,
+                "mode": "codemix" if language == "auto" else "transcribe",
+                "encoding": "linear16",
+                "sample_rate": 16000,
+                "endpointing": "manual",
+                "stream_type": "fast",
+            }
+        )
+
+        async def relay() -> None:
+            opened = False
+            try:
+                async with connect(
+                    "wss://api.sarvam.ai/speech-to-text-realtime/ws?" + params,
+                    additional_headers={"api-subscription-key": key},
+                    open_timeout=5,
+                    close_timeout=1,
+                    max_size=16384,
+                    max_queue=4,
+                ) as provider:
+                    opened = True
+                    print("Saaras provider stream opened", flush=True)
+                    await run_turn(client, provider)
+            finally:
+                if opened:
+                    print("Saaras provider stream ended", flush=True)
+
+        turn = asyncio.create_task(relay())
+        disconnected = asyncio.create_task(client.wait_closed())
+        try:
+            done, _ = await asyncio.wait((turn, disconnected), return_when=asyncio.FIRST_COMPLETED)
+            if turn in done:
+                turn.result()
+        except ConnectionClosed:
+            pass
+        except InvalidStatus as error:
+            print(f"Saaras handshake declined status={error.response.status_code}", flush=True)
+            await client.close(1011, "provider_unavailable")
+        except Exception:
+            # Provider exceptions can contain URLs or payloads. Report a fixed reason only.
+            await client.close(1011, "turn_failed")
+        finally:
+            turn.cancel()
+            disconnected.cancel()
+            await asyncio.gather(turn, disconnected, return_exceptions=True)
+            active = False
+            print("Saaras probe connection closed", flush=True)
+
+    async with serve(
+        handler,
+        "127.0.0.1",
+        PORT,
+        process_request=process_request_for(token),
+        compression=None,
+        max_size=1024,
+        max_queue=4,
+        close_timeout=1,
+    ) as server:
+        print(f"Saaras probe listening on loopback port {PORT}", flush=True)
+        await server.serve_forever()
+
+
+def main() -> None:
+    load_dotenv()
+    key = os.getenv("SARVAM_API_KEY", "").strip()
+    token = os.getenv("SAHAJ_PTT_TOKEN", "")
+    if not key or not 24 <= len(token) <= 128 or not token.isascii() or not token.isalnum():
+        raise SystemExit("Set SARVAM_API_KEY and a 24-128 character alphanumeric SAHAJ_PTT_TOKEN.")
+    asyncio.run(serve_probe(key, token))
+
+
+if __name__ == "__main__":
+    main()

@@ -27,8 +27,13 @@ class SahajHomePage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Sahaj')),
-      body: const Center(
-        child: Padding(padding: EdgeInsets.all(24), child: _HomeContent()),
+      body: const SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.all(24),
+            child: _HomeContent(),
+          ),
+        ),
       ),
     );
   }
@@ -39,20 +44,18 @@ class _HomeContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text(
-            'A little help finding your way around your phone.',
-            textAlign: TextAlign.center,
-          ),
-          if (kDebugMode &&
-              !kIsWeb &&
-              defaultTargetPlatform == TargetPlatform.android)
-            const SettingsProbePanel(),
-        ],
-      ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'A little help finding your way around your phone.',
+          textAlign: TextAlign.center,
+        ),
+        if (kDebugMode &&
+            !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android)
+          const SettingsProbePanel(),
+      ],
     );
   }
 }

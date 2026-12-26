@@ -10,6 +10,18 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    override fun onPause() {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) ProbeSession.visibleActivityLost()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            ProbeSession.visibleActivityLost()
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
@@ -30,7 +42,7 @@ class MainActivity : FlutterActivity() {
                             requestPermissions(permissions.toTypedArray(), 1)
                             result.success(null)
                         }
-                        "start" -> {
+                        "start", "startText", "startVoice" -> {
                             check(hasWindowFocus()) { "Open Sahaj and try Start test again." }
                             check(Build.VERSION.SDK_INT >= 26) { "Use Android 8 or later." }
                             check(ProbeSession.hasMicrophone(this)) { "Allow microphone access first." }
@@ -44,13 +56,40 @@ class MainActivity : FlutterActivity() {
                                 "This phone does not expose the supported Android Display Settings app."
                             }
                             if (!ProbeSession.active) {
-                                ProbeSession.start(this)
+                                val token = if (call.method == "startVoice") {
+                                    checkNotNull(call.argument<String>("token")) { "Enter the USB test token." }
+                                } else null
+                                ProbeSession.start(this, textOnly = call.method == "startText", token = token)
                                 try {
                                     startForegroundService(ProbeMicrophone.startIntent(this, ProbeSession.generation))
                                 } catch (exception: RuntimeException) {
                                     ProbeSession.stop("Android refused to start the foreground service.")
                                     throw exception
                                 }
+                            }
+                            result.success(null)
+                        }
+                        "sampleBegin" -> {
+                            check(hasWindowFocus()) { "Hold the button inside Sahaj." }
+                            result.success(ProbeSession.beginSample())
+                        }
+                        "voiceBegin" -> {
+                            check(hasWindowFocus()) { "Hold the button inside Sahaj." }
+                            result.success(ProbeSession.beginVoice())
+                        }
+                        "sampleEnd", "sampleCancel", "voiceEnd", "voiceCancel" -> {
+                            val args = checkNotNull(call.arguments as? Map<*, *>)
+                            fun id(key: String) = when (val value = args[key]) {
+                                is Int -> value.toLong()
+                                is Long -> value
+                                else -> error("Invalid voice press")
+                            }
+                            val press = VoicePress(id("epoch"), id("turn_id"), id("stream_id"))
+                            val cancelled = call.method.endsWith("Cancel") || !hasWindowFocus()
+                            if (call.method.startsWith("voice")) {
+                                ProbeSession.finishVoice(id("session"), press, cancelled)
+                            } else {
+                                ProbeSession.finishSample(id("session"), press, cancelled)
                             }
                             result.success(null)
                         }

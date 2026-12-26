@@ -12,7 +12,7 @@
         <package android:name="com.android.settings"/>
     </queries>
 
-    <application>
+    <application android:networkSecurityConfig="@xml/ptt_network_security">
         <service
             android:name=".SettingsProbe"
             android:exported="true"

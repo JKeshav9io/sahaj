@@ -1,3 +1,5 @@
 # Contracts
 
-This directory holds versioned JSON contracts shared by the Android client and Python backend. Add a schema here when a wire format is agreed, then keep fixtures beside it and validate both implementations against the same fixtures. No protocol schema has been added yet.
+This directory holds versioned contracts shared by the Android client and Python backend. Keep fixtures beside each contract so both implementations can validate the same inputs.
+
+- [Voice session protocol v1](voice-v1.md) defines client control and audio frames.

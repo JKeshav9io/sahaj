@@ -28,6 +28,7 @@ internal object ProbeSession {
     private lateinit var app: Context
     private val life = ProbeLifecycle(SystemClock.elapsedRealtimeNanos()) {
         try {
+            closeVoicePress()
             microphone?.stopCapture()
         } finally {
             observer?.clearHighlight()
@@ -38,6 +39,14 @@ internal object ProbeSession {
     val observing get() = life.observing
     val verified get() = life.phase == Phase.VERIFIED_TARGET
     var debugBuild = false
+    private var voiceToken: String? = null
+    private var voiceCounter = 0L
+    private var voicePress: SaarasPress? = null
+    private var voiceTimeout: Runnable? = null
+    private var transcript: String? = null
+    private var textFlow: SettingsTextFlow? = null
+    private var screenRevision = 0L
+    val textOnly get() = textFlow != null
     private var reachedTarget = false
     private var inspected = 0
     private var message = "Ready to configure the test."
@@ -55,13 +64,19 @@ internal object ProbeSession {
         }
     }
 
-    fun start(activity: Context) {
+    fun start(activity: Context, textOnly: Boolean = false, token: String? = null) {
+        require(token == null || token.matches(Regex("[A-Za-z0-9]{24,128}"))) { "Enter the USB test token." }
         check(microphone == null && !RecorderLease.busy) { "The previous test is still stopping." }
         check(isUnlocked(activity)) { "Unlock the phone before starting." }
         check(SettingsProbe.isEnabled(activity)) { "Enable the accessibility service first." }
         check(life.start(SystemClock.elapsedRealtime()))
         app = activity.applicationContext
         logBudget = 120
+        voiceToken = token
+        voiceCounter = 0
+        transcript = null
+        textFlow = if (textOnly) SettingsTextFlow() else null
+        screenRevision = 0
         reachedTarget = false
         inspected = 0
         audioFrames = 0
@@ -90,7 +105,8 @@ internal object ProbeSession {
             if (reason != null) stop(reason)
             else if (starting && posted) {
                 life.ready()
-                message = "Pull down the notification shade and expand Sahaj Settings test under silent notifications. If Stop is missing, stop here."
+                message = if (voiceToken != null) "Hold to connect. Speak when the panel says Listening."
+                else if (textOnly) "Hold to submit the sample Font size request." else "Pull down the notification shade and expand Sahaj Settings test under silent notifications. If Stop is missing, stop here."
                 probeLog("notification active with Stop id=$generation")
             }
             active
@@ -100,7 +116,112 @@ internal object ProbeSession {
         }
     }
 
+    fun visibleActivityLost() {
+        textFlow?.cancelHeld()
+        if (voicePress != null) cancelVoicePress("Voice input cancelled when Sahaj lost focus.")
+    }
+
+    fun beginVoice(): Map<String, Long> {
+        val token = checkNotNull(voiceToken)
+        check(life.phase == Phase.READY && validate() && voicePress == null)
+        val id = ++voiceCounter
+        val binding = VoicePress(1, id, id)
+        val session = generation
+        lateinit var press: SaarasPress
+        press = SaarasPress(binding, onReady = {
+            handler.post {
+                if (life.current(session) && voicePress === press && validate()) {
+                    if (microphone?.startCapture(press) == true) {
+                        message = "Listening. Release to transcribe."
+                        probeLog("voice recording turn=$id")
+                    } else if (voicePress === press) {
+                        cancelVoicePress("Microphone unavailable. Hold again to retry.")
+                    }
+                }
+            }
+        }, onFinal = { text ->
+            handler.post {
+                if (life.current(session) && voicePress === press && validate()) {
+                    closeVoicePress()
+                    transcript = text
+                    message = "Final transcript received. Hold again or tap Stop."
+                    probeLog("voice final accepted turn=$id")
+                }
+            }
+        }, onFailed = {
+            handler.post {
+                if (life.current(session) && voicePress === press) {
+                    cancelVoicePress("Voice connection ended. Check the USB gateway and retry.")
+                }
+            }
+        })
+        transcript = null
+        voicePress = press
+        message = "Connecting to Saaras. Keep holding."
+        val deadline = Runnable {
+            if (voicePress === press) cancelVoicePress("Voice turn timed out. Hold again to retry.")
+        }
+        voiceTimeout = deadline
+        handler.postDelayed(deadline, 27_000)
+        press.connect(token)
+        return mapOf("session" to session, "epoch" to binding.epoch,
+            "turn_id" to id, "stream_id" to id)
+    }
+
+    fun finishVoice(session: Long, binding: VoicePress, cancelled: Boolean) {
+        val press = voicePress ?: return
+        if (!life.current(session) || press.binding != binding || !validate()) return
+        if (cancelled) {
+            cancelVoicePress("Voice input cancelled.")
+            return
+        }
+        microphone?.stopCapture()
+        if (press.release()) {
+            message = "Waiting for the final transcript."
+            probeLog("voice released turn=${binding.turnId}")
+        } else {
+            cancelVoicePress("Hold until Listening, then speak before releasing.")
+        }
+    }
+
+    private fun cancelVoicePress(reason: String) {
+        closeVoicePress()
+        microphone?.stopCapture()
+        transcript = null
+        message = reason
+    }
+
+    private fun closeVoicePress() {
+        voiceTimeout?.let(handler::removeCallbacks)
+        voiceTimeout = null
+        voicePress?.let {
+            it.close()
+            probeLog("voice stream closed turn=${it.binding.turnId}")
+        }
+        voicePress = null
+    }
+
+    fun beginSample(): Map<String, Long> {
+        check(life.phase == Phase.READY && validate())
+        val press = checkNotNull(textFlow).begin()
+        return mapOf("session" to generation, "epoch" to press.epoch,
+            "turn_id" to press.turnId, "stream_id" to press.streamId)
+    }
+
+    fun finishSample(session: Long, press: VoicePress, cancelled: Boolean) {
+        if (!life.current(session) || life.phase != Phase.READY || !validate()) return
+        val flow = textFlow ?: return
+        if (cancelled) {
+            flow.cancel(press)
+        } else if (flow.release(press)) {
+            message = "Sample request: Increase Font size. Tap Open Display Settings."
+            probeLog("sample goal=INCREASE_FONT_SIZE turn=${press.turnId} stream=${press.streamId}")
+        }
+    }
+
     fun open(): Boolean {
+        if (voiceToken != null) return false
+        if (textFlow?.let { it.command == null } == true) return false
         if (!validate() || !life.open(SystemClock.elapsedRealtime())) return false
         message = "Waiting for Display Settings."
         checkNotNull(observer).expectDisplay()
@@ -133,7 +254,7 @@ internal object ProbeSession {
 
     // The Settings window and semantic target were verified on this scan. An
     // occluded slider still provides evidence for the independent fontScale check.
-    fun observeVerifiedFontScale(token: Long, scale: Float): Boolean {
+    fun observeVerifiedFontScale(token: Long, scale: Float, densityDpi: Int): Boolean {
         if (!life.current(token) || !validate()) return false
         val hadBaseline = life.fontScaleBaseline != null
         val alreadyChanged = life.fontScaleChanged
@@ -143,15 +264,31 @@ internal object ProbeSession {
         }
         if (!hadBaseline) probeLog("fontScale baseline=$scale")
         if (!alreadyChanged && life.fontScaleChanged) probeLog("font size change detected fontScale=$scale")
+        textFlow?.let { flow ->
+            val screen = SettingsVoiceScreen(++screenRevision, true, FONT_SIZE_TARGET, life.fontScaleBaseline, scale)
+            val before = flow.progress
+            val after = flow.observe(screen, densityDpi)
+            if (!hadBaseline || before != after) {
+                probeLog("text guidance progress=$after baseline_font_scale=${screen.baselineFontScale} font_scale=$scale")
+            }
+        }
         return true
+    }
+
+    fun overlayCaption(): String? = when (textFlow?.progress) {
+        FontSizeProgress.INCREASE -> "Increase Font size one step."
+        FontSizeProgress.DISPLAY_SIZE_CHANGED -> "Display size changed. Increase Font size."
+        FontSizeProgress.FONT_SIZE_DECREASED -> "Font size decreased. Increase past the starting size."
+        FontSizeProgress.COMPLETE -> "Font size increased. Use Stop when ready."
+        null -> null
     }
 
     fun reportTarget(token: Long) {
         if (!life.current(token) || !validate() || !life.target(token, true)) return
         if (!reachedTarget) probeLog("target verified")
         reachedTarget = true
-        message = if (life.fontScaleChanged) "Font size change detected." else "Font size found. Speak briefly and adjust the slider."
-        microphone?.startCapture()
+        message = overlayCaption() ?: if (life.fontScaleChanged) "Font size change detected." else "Font size found. Speak briefly and adjust the slider."
+        if (!textOnly) microphone?.startCapture()
     }
 
     fun noTarget(reason: String = "Waiting for a verified font size control.") {
@@ -172,13 +309,16 @@ internal object ProbeSession {
 
     private fun finish(reason: String) {
         handler.removeCallbacks(tick)
+        closeVoicePress()
+        voiceToken = null
+        transcript = null
         try {
             observer?.reset()
         } finally {
             microphone?.removeNotification()
             app.stopService(Intent(app, ProbeMicrophone::class.java))
             message = reason
-            probeLog("session stop reason=$reason inspections=$inspected target=$reachedTarget changed=${life.fontScaleChanged} frames=$audioFrames")
+            probeLog("session stop reason=$reason inspections=$inspected target=$reachedTarget changed=${life.fontScaleChanged} goalComplete=${textFlow?.progress == FontSizeProgress.COMPLETE} frames=$audioFrames")
             if (microphone == null) life.closed()
         }
     }
@@ -203,7 +343,14 @@ internal object ProbeSession {
         "microphonePermission" to hasMicrophone(app),
         "notifications" to ProbeMicrophone.notificationsAllowed(app),
         "active" to active,
-        "ready" to (life.phase == Phase.READY),
+        "ready" to (voiceToken == null && life.phase == Phase.READY &&
+            (textFlow?.let { it.command != null } ?: true)),
+        "voiceMode" to (voiceToken != null),
+        "acceptsVoice" to (life.phase == Phase.READY && voiceToken != null),
+        "transcript" to (transcript ?: ""),
+        "textOnly" to textOnly,
+        "acceptsSample" to (life.phase == Phase.READY && textFlow?.let { it.command == null } == true),
+        "goalComplete" to (textFlow?.progress == FontSizeProgress.COMPLETE),
         "targetVisible" to verified,
         "changeDetected" to life.fontScaleChanged,
         "inspections" to inspected,

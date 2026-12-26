@@ -1,0 +1,45 @@
+# Settings voice protocol v1
+
+The shared contract covers a local deterministic Settings test and an authenticated debug USB Saaras transport. The text-only test uses a labeled sample command when a push-to-talk press ends inside Sahaj. It opens no network connection and records no samples.
+
+## Input turns
+
+One WebSocket connection scopes a session. Send UTF-8 JSON controls of at most 1,024 bytes. All fields below are required and extra fields are rejected. IDs are integers. `epoch` starts at zero and increases by one per accepted press in this increment. A press receives fresh positive `turn_id` and `stream_id` values, each strictly increasing for the session. End, cancel and microphone frames must carry the exact binding of that press. The local bridge also binds the press to the native session generation.
+
+| Type | Fields in addition to `v: 1` and `type` | Effect |
+| --- | --- | --- |
+| `turn.begin` | `epoch`, `turn_id`, `stream_id` | Open input and invalidate older output. |
+| `turn.end` | Same binding | Close input for processing. |
+| `turn.cancel` | Same binding | Cancel input, pending work and playback. Repeat for the same binding is safe. |
+| `session.stop` | `epoch` | Close the session and discard pending work. Accepts epoch zero before the first press. |
+
+Each audio frame is 657 bytes. The 17-byte header is version (unsigned byte), epoch, turn ID, stream ID and sequence (four unsigned big-endian integers). The payload is 640 bytes of mono PCM16LE at 16 kHz, representing 20 ms. Sequence starts at zero for each new stream. Reject frames with incorrect lengths, bindings or sequence, and frames outside an open press. The transport must bound buffers and reject malformed frames before forwarding PCM.
+
+## Screen and guidance
+
+A classified `screen.updated` JSON object carries exactly `v`, `type`, `screen_revision`, `eligible`, `target_id`, `baseline_font_scale` and `font_scale`. The revision is a positive session-local integer. The Settings target ID is `font_size` or null. Both scales are finite positive numbers when the semantic target is present and null otherwise. A target cannot be present on an ineligible screen. Occlusion can block rendering while leaving verified scale evidence available. Kotlin still checks overlay eligibility separately.
+
+A proposal for a specific target carries `v`, `type: guidance.proposed`, `epoch`, `screen_revision`, `target_id` and `instruction`. Responses carry `v`, `type: guidance.accepted` or `guidance.rejected`, and the proposal's `epoch`, `screen_revision` and `target_id`. A rejection also carries `reason`. Check these conditions in order:
+
+| Reason | Condition |
+| --- | --- |
+| `STALE_EPOCH` | Proposal belongs to an older or otherwise mismatched epoch. |
+| `UNSAFE_SCREEN` | The current screen or output state does not allow this guidance. |
+| `STALE_SCREEN` | Current eligible screen revision differs from the proposal. |
+| `MISSING_TARGET` | The requested target is absent on the current eligible screen. |
+
+At most one target proposal per epoch and screen revision is in scope for this increment. Provider audio output and remote delivery of these events remain future work. [JSON fixture](voice-v1-fixture.json) shows control and screen messages. [Shared Kotlin and Python fixture](voice-v1-shared.properties) covers the wire header, scale fields and rejection reasons.
+## USB Saaras milestone
+
+The debug client opens an authenticated USB loopback socket for each spoken press.
+This narrower transport scopes the epoch to the connection, so the epoch is 1 on each
+socket. Turn and stream IDs still increase within the native test session. After a
+validated begin and provider readiness, the gateway returns a `turn.ready` message.
+A `transcript.final` message adds `text`. Both carry the same version, epoch, turn
+ID and stream ID as the accepted begin. Kotlin waits for readiness before recording
+and accepts at most one matching final after release.
+
+Stop, loss of app focus and cancellation immediately abort the socket and native
+capture. The gateway observes disconnect and cancels the owned provider stream. The
+text-only mode remains separate. This probe publishes no guidance or playback events
+and accepts no remote screen context.

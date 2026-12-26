@@ -18,6 +18,9 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
   String? _error;
   bool _busy = false;
   bool _refreshing = false;
+  Future<Map<String, Object?>?>? _heldSample;
+  bool _heldVoice = false;
+  final _voiceToken = TextEditingController();
 
   @override
   void initState() {
@@ -59,13 +62,13 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
     }
   }
 
-  Future<void> _run(String method) async {
+  Future<void> _run(String method, [Object? arguments]) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await _bridge.invokeMethod<void>(method);
+      await _bridge.invokeMethod<void>(method, arguments);
     } on PlatformException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
@@ -76,10 +79,51 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
     }
   }
 
+  void _beginSample({bool voice = false}) {
+    if (_heldSample != null) return;
+    _heldVoice = voice;
+    _heldSample = _beginPress(voice);
+  }
+
+  Future<Map<String, Object?>?> _beginPress(bool voice) async {
+    try {
+      final binding = await _bridge.invokeMapMethod<String, Object?>(
+        voice ? 'voiceBegin' : 'sampleBegin',
+      );
+      if (mounted) await _refresh();
+      return binding;
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+      return null;
+    }
+  }
+
+  Future<void> _finishSample({required bool cancelled}) async {
+    final held = _heldSample;
+    if (held == null) return;
+    final voice = _heldVoice;
+    _heldSample = null;
+    try {
+      final binding = await held;
+      if (binding != null) {
+        final prefix = voice ? 'voice' : 'sample';
+        await _bridge.invokeMethod<void>(
+          '$prefix${cancelled ? 'Cancel' : 'End'}',
+          binding,
+        );
+      }
+    } on PlatformException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    }
+    if (mounted) await _refresh();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
+    _voiceToken.dispose();
+    unawaited(_finishSample(cancelled: true));
     super.dispose();
   }
 
@@ -125,8 +169,69 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
             onPressed: canStart ? () => _run('start') : null,
             child: const Text('Start test'),
           ),
+        if (!active)
+          OutlinedButton(
+            onPressed: canStart ? () => _run('startText') : null,
+            child: const Text('Start text-only test'),
+          ),
+        if (!active) ...[
+          const Text(
+            'USB voice test sends your held microphone input to Sarvam. '
+            'Use a sample request and avoid sensitive information.',
+          ),
+          TextField(
+            controller: _voiceToken,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(labelText: 'USB test token'),
+          ),
+          OutlinedButton(
+            onPressed: canStart
+                ? () {
+                    final token = _voiceToken.text.trim();
+                    _voiceToken.clear();
+                    _run('startVoice', {'token': token});
+                  }
+                : null,
+            child: const Text('Start Saaras voice test'),
+          ),
+        ],
         if (active) ...[
-          FilledButton(
+          if (status['acceptsVoice'] == true)
+            Semantics(
+              button: true,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPressStart: (_) => _beginSample(voice: true),
+                onLongPressEnd: (_) =>
+                    unawaited(_finishSample(cancelled: false)),
+                onLongPressCancel: () =>
+                    unawaited(_finishSample(cancelled: true)),
+                child: const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Hold to talk. Release to transcribe.'),
+                ),
+              ),
+            ),
+          if (status['acceptsSample'] == true) ...[
+            const Text('Sample command: Increase Font size. No audio is recorded.'),
+            Semantics(
+              button: true,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPressStart: (_) => _beginSample(),
+                onLongPressEnd: (_) => unawaited(_finishSample(cancelled: false)),
+                onLongPressCancel: () => unawaited(_finishSample(cancelled: true)),
+                child: const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Hold, then release to submit'),
+                ),
+              ),
+            ),
+          ],
+          if (status['voiceMode'] != true)
+            FilledButton(
             onPressed: !_busy && status['ready'] == true
                 ? () => _run('openDisplay')
                 : null,
@@ -149,7 +254,13 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
         Text(
           'Font size change detected  ${status['changeDetected'] == true ? 'Yes' : 'No'}',
         ),
-        const Text('Audio stays on the phone and is discarded immediately.'),
+        if (status['voiceMode'] == true) ...[
+          if (status['transcript'] case final String text when text.isNotEmpty)
+            SelectableText(text),
+        ] else if (status['textOnly'] == true)
+          Text('Font size increase verified  ${status['goalComplete'] == true ? 'Yes' : 'No'}')
+        else
+          const Text('Audio stays on the phone and is discarded immediately.'),
       ],
     );
   }
