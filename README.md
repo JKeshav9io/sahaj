@@ -55,7 +55,7 @@ flowchart TD
     B --> T[Bulbul v4 Flash]
 ```
 
-The debug APK connects to the Python gateway through ADB USB reverse and authenticates with a locally supplied token. The gateway uses separate WebSocket connections for push-to-talk and guidance. Kotlin owns activation, screen eligibility, microphone capture, playback and completion. Hosted FastAPI session coordination, broader screen observation and task orchestration remain planned.
+The debug APK connects to the Python gateway through ADB USB reverse and authenticates with a locally supplied token. The gateway uses separate WebSocket connections for push-to-talk and guidance. Kotlin owns activation, screen eligibility, microphone capture, playback and completion. The hosted FastAPI entry point keeps both routes and binds them to one authorized demo session. Hosted device verification, broader screen observation and task orchestration remain open.
 
 ## Privacy and storage direction
 
@@ -86,6 +86,7 @@ sahaj/
 |   |-- scripts/sarvam_smoke_test.py
 |   |-- tests/test_smoke_script.py
 |   |-- pyproject.toml
+|   |-- requirements-runtime-lock.txt
 |   `-- requirements-lock.txt
 |-- contracts/ (versioned Settings voice protocol and fixtures)
 |-- docs/README.md
@@ -147,13 +148,15 @@ flutter test
 
 See the [USB voice-to-voice test instructions](mobile/README.md#usb-voice-to-voice-settings-test) for the debug APK, gateway and device setup.
 
+The repository also includes a hosted FastAPI entry point for the same two routes. From `backend/`, `docker build -t sahaj-hosted:local .` builds the image with `requirements-runtime-lock.txt`. Local tests and CI use `requirements-lock.txt`, which includes the runtime lock and development tools. The hosted entry point reads `PORT`, `SARVAM_API_KEY`, `SAHAJ_HOSTED_INVITE_SHA256` (the lowercase hex SHA-256 digest of a randomly generated demo invite) and `SAHAJ_HOSTED_SIGNING_KEY` (a separate random secret of at least 32 characters). Configure credentials as runtime variables. Use a single replica and `/ready` for platform health checks. The image expects managed TLS at the host edge. Hosted deployment and the [unplugged Android test](mobile/README.md#hosted-settings-debug-build) remain unverified.
+
 ## Development status and limitations
 
 | Scope | Status |
 | --- | --- |
 | Current implementation | Debug Settings guidance with Saaras push-to-talk, 105B intent and guidance, Kotlin validation and Bulbul playback through the authenticated USB gateway. |
 | Verified on Pixel 8 Pro | Clarification and navigation gating, live target guidance, manual Font size verification, playback interruption, Stop and a fresh session after gateway restart. |
-| Planned | Hosted session coordination, broader app and Settings coverage, Form Assist, preferences and offline guides. Confirmed dictation and Document Assist remain optional. |
+| Planned | Hosted deployment and unplugged device verification, broader app and Settings coverage, Form Assist, preferences and offline guides. Confirmed dictation and Document Assist remain optional. |
 
 Device evidence covers one Pixel 8 Pro. Broader Android compatibility, hosted CI results, end-of-speech to audible latency and reliability beyond the tested cases remain unverified. See the [physical verification results](mobile/README.md#day-2-pixel-results).
 

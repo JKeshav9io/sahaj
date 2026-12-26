@@ -2,8 +2,6 @@ package com.sahaj.mobile
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.TimeUnit
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -25,11 +23,11 @@ internal class SaarasPress(
     private val pcm = ByteBuffer.allocate(VOICE_PCM_BYTES).order(ByteOrder.LITTLE_ENDIAN)
     private var sequence = 0L
 
-    @Synchronized fun connect(token: String) {
+    @Synchronized fun connect(token: String, endpoint: VoiceEndpoint = VoiceEndpoint.USB) {
         check(socket == null)
-        val request = Request.Builder().url("ws://127.0.0.1:8765/ptt?language=auto")
+        val request = Request.Builder().url(endpoint.pressUrl)
             .header("Authorization", "Bearer $token").build()
-        socket = client.newWebSocket(request, object : WebSocketListener() {
+        socket = endpoint.client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 synchronized(this@SaarasPress) {
                     if (phase != Phase.CONNECTING || !webSocket.send(control("turn.begin"))) {
@@ -133,6 +131,5 @@ internal class SaarasPress(
     private companion object {
         const val MAX_QUEUE_BYTES = 10L * (VOICE_HEADER_BYTES + VOICE_PCM_BYTES)
         const val MAX_FRAMES = 1000
-        val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build()
     }
 }

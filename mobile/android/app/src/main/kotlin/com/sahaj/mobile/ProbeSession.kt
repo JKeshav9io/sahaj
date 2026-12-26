@@ -5,12 +5,15 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import okhttp3.Call
 import org.json.JSONObject
 
 // Only fixed diagnostic categories, lifecycle reasons and numeric counters go here.
@@ -44,6 +47,9 @@ internal object ProbeSession {
     val verified get() = life.phase == Phase.VERIFIED_TARGET
     var debugBuild = false
     private var voiceToken: String? = null
+    private var endpoint = VoiceEndpoint.USB
+    private var hostedNetwork: Network? = null
+    private var hostedExchange: Call? = null
     private var voiceCounter = 0L
     private var voicePress: SaarasPress? = null
     private var voiceTimeout: Runnable? = null
@@ -53,7 +59,7 @@ internal object ProbeSession {
     private var guidanceReady = false
     private var guidanceRequest: Runnable? = null
     private var guidanceRevision = 0L
-    val guidanceMode get() = guidance != null
+    val guidanceMode get() = guidance != null || endpoint.hosted
     private var mode = ProbeMode.DIAGNOSTIC
     private var textFlow: SettingsTextFlow? = null
     private var screenRevision = 0L
@@ -75,16 +81,29 @@ internal object ProbeSession {
         }
     }
 
-    fun start(activity: Context, textOnly: Boolean = false, token: String? = null, guide: Boolean = false) {
-        require(token == null || token.matches(Regex("[A-Za-z0-9]{24,128}"))) { "Enter the USB test token." }
+    fun start(
+        activity: Context, textOnly: Boolean = false, token: String? = null, guide: Boolean = false,
+        voiceEndpoint: VoiceEndpoint = VoiceEndpoint.USB,
+    ) {
+        require(token == null || token.matches(Regex("[A-Za-z0-9]{24,128}"))) {
+            if (voiceEndpoint.hosted) "Enter the hosted demo invite." else "Enter the USB test token."
+        }
         require(!guide || token != null && !textOnly)
+        require(!voiceEndpoint.hosted || guide)
         check(microphone == null && !RecorderLease.busy) { "The previous test is still stopping." }
         check(isUnlocked(activity)) { "Unlock the phone before starting." }
         check(SettingsProbe.isEnabled(activity)) { "Enable the accessibility service first." }
+        val network = if (voiceEndpoint.hosted) {
+            checkNotNull(activity.getSystemService(ConnectivityManager::class.java).activeNetwork) {
+                "Connect to Wi-Fi before starting the hosted test."
+            }
+        } else null
         check(life.start(SystemClock.elapsedRealtime()))
         app = activity.applicationContext
         logBudget = 120
-        voiceToken = token
+        endpoint = voiceEndpoint
+        hostedNetwork = network
+        voiceToken = if (endpoint.hosted) null else token
         voiceCounter = 0
         transcript = null
         mode = when {
@@ -100,7 +119,21 @@ internal object ProbeSession {
         audioFrames = 0
         message = "Waiting for the Stop notification."
         probeLog("session start id=$generation sdk=${Build.VERSION.SDK_INT} counters reset")
-        if (guide) connectGuidance(checkNotNull(token))
+        if (endpoint.hosted) {
+            val session = generation
+            hostedExchange = endpoint.exchange(checkNotNull(token)) { issued, error ->
+                handler.post {
+                    if (life.current(session) && validate()) {
+                        hostedExchange = null
+                        if (issued == null) stop(error ?: "Hosted demo unavailable. Start again.")
+                        else {
+                            voiceToken = issued
+                            connectGuidance(issued)
+                        }
+                    }
+                }
+            }
+        } else if (guide) connectGuidance(checkNotNull(token))
         handler.post(tick)
     }
 
@@ -114,6 +147,11 @@ internal object ProbeSession {
     fun validate(): Boolean {
         if (!active) return false
         return try {
+            if (endpoint.hosted &&
+                app.getSystemService(ConnectivityManager::class.java).activeNetwork != hostedNetwork) {
+                stop("Network changed. Reconnect and start a new hosted session.")
+                return false
+            }
             val starting = life.phase == Phase.STARTING
             val posted = microphone?.hasStopAction() == true
             val reason = life.failure(
@@ -186,7 +224,8 @@ internal object ProbeSession {
         }, onFailed = {
             handler.post {
                 if (life.current(session) && voicePress === press) {
-                    cancelVoicePress("Voice connection ended. Check the USB gateway and retry.")
+                    if (endpoint.hosted) stop("Hosted voice connection ended. Start a new session.")
+                    else cancelVoicePress("Voice connection ended. Check the USB gateway and retry.")
                 }
             }
         })
@@ -194,11 +233,14 @@ internal object ProbeSession {
         voicePress = press
         message = "Connecting to Saaras. Keep holding."
         val deadline = Runnable {
-            if (voicePress === press) cancelVoicePress("Voice turn timed out. Hold again to retry.")
+            if (voicePress === press) {
+                if (endpoint.hosted) stop("Hosted voice turn timed out. Start a new session.")
+                else cancelVoicePress("Voice turn timed out. Hold again to retry.")
+            }
         }
         voiceTimeout = deadline
         handler.postDelayed(deadline, 27_000)
-        press.connect(token)
+        press.connect(token, endpoint)
         return mapOf("session" to session, "epoch" to binding.epoch,
             "turn_id" to id, "stream_id" to id)
     }
@@ -254,10 +296,15 @@ internal object ProbeSession {
         }
     }
 
+    private fun canOpenDisplay(): Boolean = mode.allowsDisplayNavigation(
+        life.phase,
+        sampleAccepted = textFlow?.command != null,
+        guidanceConnected = guidanceReady,
+        goalAccepted = guidance?.goalAccepted == true,
+    )
+
     fun open(): Boolean {
-        if (voiceToken != null && guidance?.goalAccepted != true) return false
-        if (textFlow?.let { it.command == null } == true) return false
-        if (!validate() || !life.open(SystemClock.elapsedRealtime())) return false
+        if (!canOpenDisplay() || !validate() || !life.open(SystemClock.elapsedRealtime())) return false
         message = "Waiting for Display Settings."
         checkNotNull(observer).expectDisplay()
         return true
@@ -290,7 +337,7 @@ internal object ProbeSession {
     private fun connectGuidance(token: String) {
         val flow = GuidanceState(generation.toString()) { ++guidanceRevision }
         guidance = flow
-        guidanceSocket = GuidanceConnection(token, Any(), player, opened = {
+        guidanceSocket = GuidanceConnection(token, endpoint, Any(), player, opened = {
             handler.post {
                 if (guidance === flow && active) {
                     guidanceReady = true
@@ -303,7 +350,10 @@ internal object ProbeSession {
             }
         }, failed = {
             handler.post {
-                if (guidance === flow) stop("The 105B guidance connection closed. Restart the test to retry.")
+                if (guidance === flow) stop(
+                    if (endpoint.hosted) "Hosted connection ended. Check the invite or Wi-Fi and start again."
+                    else "The 105B guidance connection closed. Restart the test to retry."
+                )
             }
         })
     }
@@ -467,6 +517,10 @@ internal object ProbeSession {
         guidance = null
         guidanceReady = false
         voiceToken = null
+        hostedExchange?.cancel()
+        hostedExchange = null
+        hostedNetwork = null
+        endpoint = VoiceEndpoint.USB
         transcript = null
         try {
             observer?.reset()
@@ -502,9 +556,8 @@ internal object ProbeSession {
         "microphonePermission" to hasMicrophone(app),
         "notifications" to ProbeMicrophone.notificationsAllowed(app),
         "active" to active,
-        "ready" to (life.phase == Phase.READY && (guidance?.goalAccepted == true ||
-            voiceToken == null && (textFlow?.let { it.command != null } ?: true))),
-        "voiceMode" to (voiceToken != null),
+        "ready" to canOpenDisplay(),
+        "voiceMode" to (voiceToken != null || endpoint.hosted),
         "guidanceMode" to guidanceMode,
         "acceptsVoice" to (life.phase == Phase.READY && voiceToken != null && (!guidanceMode || guidanceReady)),
         "transcript" to (transcript ?: ""),

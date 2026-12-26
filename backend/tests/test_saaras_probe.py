@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from websockets.datastructures import Headers
 
-from app.saaras_probe import process_request_for, run_turn
+from app.saaras_probe import process_request_for, receive_turn_begin, run_turn
 from app.session_protocol import AUDIO_HEADER, PCM_BYTES
 
 BINDING = {"v": 1, "epoch": 1, "turn_id": 7, "stream_id": 9}
@@ -31,7 +31,7 @@ async def prepare():
     client, provider = Socket(), Socket()
     await provider.incoming.put(json.dumps({"event": "session.begin"}))
     await client.incoming.put(json.dumps({**BINDING, "type": "turn.begin"}))
-    task = asyncio.create_task(run_turn(client, provider))
+    task = asyncio.create_task(run_turn(client, provider, await receive_turn_begin(client)))
     assert json.loads(await client.sent.get()) == {**BINDING, "type": "turn.ready"}
     assert json.loads(await provider.sent.get()) == {"event": "speech_start"}
     header = AUDIO_HEADER.pack(1, 1, 7, 9, 0)

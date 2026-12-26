@@ -42,7 +42,7 @@ class MainActivity : FlutterActivity() {
                             requestPermissions(permissions.toTypedArray(), 1)
                             result.success(null)
                         }
-                        "start", "startText", "startVoice", "startGuidance" -> {
+                        "start", "startText", "startVoice", "startGuidance", "startHostedGuidance" -> {
                             check(hasWindowFocus()) { "Open Sahaj and try Start test again." }
                             check(Build.VERSION.SDK_INT >= 26) { "Use Android 8 or later." }
                             check(ProbeSession.hasMicrophone(this)) { "Allow microphone access first." }
@@ -56,11 +56,18 @@ class MainActivity : FlutterActivity() {
                                 "This phone does not expose the supported Android Display Settings app."
                             }
                             if (!ProbeSession.active) {
-                                val guide = call.method == "startGuidance"
+                                val hosted = call.method == "startHostedGuidance"
+                                val guide = call.method == "startGuidance" || hosted
+                                val endpoint = if (hosted) {
+                                    VoiceEndpoint.fromBuildOrigin(call.argument<String>("origin").orEmpty())
+                                } else VoiceEndpoint.USB
                                 val token = if (call.method == "startVoice" || guide) {
-                                    checkNotNull(call.argument<String>("token")) { "Enter the USB test token." }
+                                    checkNotNull(call.argument<String>("token")) { "Enter the demo credential." }
                                 } else null
-                                ProbeSession.start(this, textOnly = call.method == "startText", token = token, guide = guide)
+                                ProbeSession.start(
+                                    this, textOnly = call.method == "startText", token = token, guide = guide,
+                                    voiceEndpoint = endpoint,
+                                )
                                 try {
                                     startForegroundService(ProbeMicrophone.startIntent(this, ProbeSession.generation))
                                 } catch (exception: RuntimeException) {

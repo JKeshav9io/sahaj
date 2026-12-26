@@ -25,7 +25,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: backend/requirements-lock.txt
+          cache-dependency-path: |
+            backend/requirements-lock.txt
+            backend/requirements-runtime-lock.txt
       - name: Install locked dependencies
         run: python -m pip install -r requirements-lock.txt
       - name: Check formatting

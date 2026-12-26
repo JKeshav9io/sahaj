@@ -13,6 +13,7 @@ class SettingsProbePanel extends StatefulWidget {
 class _SettingsProbePanelState extends State<SettingsProbePanel>
     with WidgetsBindingObserver {
   static const _bridge = MethodChannel('com.sahaj.mobile/settings_probe');
+  static const _hostedOrigin = String.fromEnvironment('SAHAJ_HOSTED_ORIGIN');
   Map<String, Object?>? _status;
   Timer? _poll;
   String? _error;
@@ -20,6 +21,7 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
   bool _refreshing = false;
   Future<Map<String, Object?>?>? _heldSample;
   bool _heldVoice = false;
+  bool _hosted = false;
   final _voiceToken = TextEditingController();
 
   @override
@@ -79,10 +81,15 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
     }
   }
 
-  void _startUsbTest(String method) {
+  void _startVoiceTest(String method) {
     final token = _voiceToken.text.trim();
     _voiceToken.clear();
-    unawaited(_run(method, {'token': token}));
+    unawaited(
+      _run(method, {
+        'token': token,
+        if (method == 'startHostedGuidance') 'origin': _hostedOrigin,
+      }),
+    );
   }
 
   void _beginSample({bool voice = false}) {
@@ -182,24 +189,47 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
           ),
         if (!active) ...[
           const Text(
-            'USB voice test sends your held microphone input to Sarvam. '
+            'The voice test sends your held microphone input to Sarvam. '
             'The 105B test also sends the transcript and verified Font size '
             'data during the test. Use a sample request and avoid sensitive information.',
           ),
+          if (_hostedOrigin.isNotEmpty)
+            SwitchListTile(
+              title: const Text('Hosted Wi-Fi'),
+              subtitle: Text(_hosted ? _hostedOrigin : 'USB loopback'),
+              value: _hosted,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() {
+                      _voiceToken.clear();
+                      _hosted = value;
+                    }),
+            ),
           TextField(
             controller: _voiceToken,
             obscureText: true,
             autocorrect: false,
             enableSuggestions: false,
-            decoration: const InputDecoration(labelText: 'USB test token'),
+            decoration: InputDecoration(
+              labelText: _hosted ? 'Hosted demo invite' : 'USB test token',
+            ),
           ),
+          if (!_hosted)
+            OutlinedButton(
+              onPressed: canStart ? () => _startVoiceTest('startVoice') : null,
+              child: const Text('Start Saaras voice test'),
+            ),
           OutlinedButton(
-            onPressed: canStart ? () => _startUsbTest('startVoice') : null,
-            child: const Text('Start Saaras voice test'),
-          ),
-          OutlinedButton(
-            onPressed: canStart ? () => _startUsbTest('startGuidance') : null,
-            child: const Text('Start 105B guidance test'),
+            onPressed: canStart
+                ? () => _startVoiceTest(
+                    _hosted ? 'startHostedGuidance' : 'startGuidance',
+                  )
+                : null,
+            child: Text(
+              _hosted
+                  ? 'Start hosted Settings test'
+                  : 'Start 105B guidance test',
+            ),
           ),
         ],
         if (active) ...[

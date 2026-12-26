@@ -1,13 +1,11 @@
 package com.sahaj.mobile
 
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 internal const val FONT_SIZE_INSTRUCTION = "Increase Font size one step."
 
@@ -18,14 +16,15 @@ internal data class GuidanceReply(
 /** Authentication and transport only. Session state is owned by the main thread. */
 internal class GuidanceConnection(
     token: String,
+    endpoint: VoiceEndpoint,
     val source: Any,
     player: GuidancePlayer,
     opened: () -> Unit,
     received: (GuidanceReply) -> Unit,
     failed: () -> Unit,
 ) {
-    private val socket = client.newWebSocket(
-        Request.Builder().url("ws://127.0.0.1:8765/guidance")
+    private val socket = endpoint.client.newWebSocket(
+        Request.Builder().url(endpoint.guidanceUrl)
             .header("Authorization", "Bearer $token").build(),
         object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = opened()
@@ -77,9 +76,6 @@ internal class GuidanceConnection(
     fun close() = socket.cancel()
 
     private companion object {
-        val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS)
-            .followRedirects(false).followSslRedirects(false).build()
-
         fun parseObject(text: String) = try { JSONObject(text) } catch (_: org.json.JSONException) { null }
 
         fun JSONObject.integer(key: String): Long? = when (val value = opt(key)) {

@@ -17,22 +17,27 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from .orchestration.guidance_session import run_guidance
 from .providers.sarvam.bulbul import BulbulConfig, SarvamBulbul
-from .providers.sarvam.chat import MODELS, SarvamChat, client_for
+from .providers.sarvam.chat import MODELS, ProviderError, SarvamChat, client_for
 from .schemas.settings_guidance import MAX_MESSAGE_BYTES
 from .session_protocol import ClientFrames, ProtocolError
 
 LANGUAGES = frozenset({"auto", "hi-IN", "en-IN"})
 PORT = 8765
+FIRST_FRAME_SECONDS = 5
 TURN_SECONDS = 25
 FINAL_SECONDS = 6
 MAX_AUDIO_FRAMES = 1000
 
 
-async def run_turn(client: ServerConnection, provider) -> None:
+async def receive_turn_begin(client) -> ClientFrames:
     frames = ClientFrames()
-    first = await asyncio.wait_for(client.recv(), 5)
+    first = await asyncio.wait_for(client.recv(), FIRST_FRAME_SECONDS)
     if not isinstance(first, str) or frames.control(first) != "turn.begin":
         raise ProtocolError("expected_turn_begin")
+    return frames
+
+
+async def run_turn(client, provider, frames: ClientFrames) -> None:
     binding = {
         "v": 1,
         "epoch": frames.epoch,
@@ -123,6 +128,100 @@ def process_request_for(token: str) -> Callable:
     return process_request
 
 
+async def relay_saaras(client, key: str, language: str) -> None:
+    params = urlencode(
+        {
+            "model": "saaras:v4",
+            "language_code": language,
+            "mode": "codemix" if language == "auto" else "transcribe",
+            "encoding": "linear16",
+            "sample_rate": 16000,
+            "endpointing": "manual",
+            "stream_type": "fast",
+        }
+    )
+
+    async def relay(frames: ClientFrames) -> None:
+        if disconnected.done():
+            return
+        opened = False
+        try:
+            async with connect(
+                "wss://api.sarvam.ai/speech-to-text-realtime/ws?" + params,
+                additional_headers={"api-subscription-key": key},
+                open_timeout=5,
+                close_timeout=1,
+                max_size=16384,
+                max_queue=4,
+            ) as provider:
+                opened = True
+                print("Saaras provider stream opened", flush=True)
+                await run_turn(client, provider, frames)
+        finally:
+            if opened:
+                print("Saaras provider stream ended", flush=True)
+
+    begin = asyncio.create_task(receive_turn_begin(client))
+    disconnected = asyncio.create_task(client.wait_closed())
+    turn = None
+    try:
+        done, _ = await asyncio.wait((begin, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if disconnected in done:
+            return
+        turn = asyncio.create_task(relay(begin.result()))
+        done, _ = await asyncio.wait((turn, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if turn in done:
+            turn.result()
+    except TimeoutError:
+        if turn is None:
+            await client.close(1008, "first_frame_timeout")
+        else:
+            await client.close(1011, "turn_failed")
+    except ProtocolError:
+        if turn is None:
+            await client.close(1008, "invalid_turn")
+        else:
+            await client.close(1011, "turn_failed")
+    except ConnectionClosed:
+        pass
+    except InvalidStatus as error:
+        print(f"Saaras handshake declined status={error.response.status_code}", flush=True)
+        await client.close(1011, "provider_unavailable")
+    except Exception:
+        # Provider exceptions can contain URLs or payloads. Report a fixed reason only.
+        await client.close(1011, "turn_failed")
+    finally:
+        tasks = (begin, disconnected) if turn is None else (begin, disconnected, turn)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        print("Saaras probe connection closed", flush=True)
+
+
+async def relay_guidance(
+    client, key: str, model: str, bulbul: BulbulConfig, admit: Callable[[], bool] = lambda: True
+) -> None:
+    async with client_for(key) as http:
+        chat, speech = SarvamChat(http, model), SarvamBulbul(http, bulbul)
+
+        async def complete(*args):
+            if not admit():
+                raise ProviderError("demo_usage_limit")
+            return await chat.complete(*args)
+
+        def synthesize(text):
+            if not admit():
+                raise ProviderError("demo_usage_limit")
+            return speech.pcm(text)
+
+        await run_guidance(
+            client,
+            complete,
+            lambda marker: print(marker, flush=True),
+            synthesize=synthesize,
+        )
+
+
 async def serve_probe(key: str, token: str, model: str, bulbul: BulbulConfig) -> None:
     active = False
     guidance_active = False
@@ -135,13 +234,7 @@ async def serve_probe(key: str, token: str, model: str, bulbul: BulbulConfig) ->
                 return
             guidance_active = True
             try:
-                async with client_for(key) as http:
-                    await run_guidance(
-                        client,
-                        SarvamChat(http, model).complete,
-                        lambda marker: print(marker, flush=True),
-                        synthesize=SarvamBulbul(http, bulbul).pcm,
-                    )
+                await relay_guidance(client, key, model, bulbul)
             finally:
                 guidance_active = False
             return
@@ -150,56 +243,10 @@ async def serve_probe(key: str, token: str, model: str, bulbul: BulbulConfig) ->
             return
         active = True
         language = client.request.path.split("=", 1)[1]
-        params = urlencode(
-            {
-                "model": "saaras:v4",
-                "language_code": language,
-                "mode": "codemix" if language == "auto" else "transcribe",
-                "encoding": "linear16",
-                "sample_rate": 16000,
-                "endpointing": "manual",
-                "stream_type": "fast",
-            }
-        )
-
-        async def relay() -> None:
-            opened = False
-            try:
-                async with connect(
-                    "wss://api.sarvam.ai/speech-to-text-realtime/ws?" + params,
-                    additional_headers={"api-subscription-key": key},
-                    open_timeout=5,
-                    close_timeout=1,
-                    max_size=16384,
-                    max_queue=4,
-                ) as provider:
-                    opened = True
-                    print("Saaras provider stream opened", flush=True)
-                    await run_turn(client, provider)
-            finally:
-                if opened:
-                    print("Saaras provider stream ended", flush=True)
-
-        turn = asyncio.create_task(relay())
-        disconnected = asyncio.create_task(client.wait_closed())
         try:
-            done, _ = await asyncio.wait((turn, disconnected), return_when=asyncio.FIRST_COMPLETED)
-            if turn in done:
-                turn.result()
-        except ConnectionClosed:
-            pass
-        except InvalidStatus as error:
-            print(f"Saaras handshake declined status={error.response.status_code}", flush=True)
-            await client.close(1011, "provider_unavailable")
-        except Exception:
-            # Provider exceptions can contain URLs or payloads. Report a fixed reason only.
-            await client.close(1011, "turn_failed")
+            await relay_saaras(client, key, language)
         finally:
-            turn.cancel()
-            disconnected.cancel()
-            await asyncio.gather(turn, disconnected, return_exceptions=True)
             active = False
-            print("Saaras probe connection closed", flush=True)
 
     async with serve(
         handler,

@@ -47,6 +47,16 @@ internal enum class ProbeMode {
     fun allowsCapture(explicitPress: Boolean, phase: Phase): Boolean =
         if (explicitPress) phase == Phase.READY && (this == SAARAS || this == GUIDANCE)
         else this == DIAGNOSTIC && phase == Phase.VERIFIED_TARGET
+
+    fun allowsDisplayNavigation(
+        phase: Phase, sampleAccepted: Boolean = false,
+        guidanceConnected: Boolean = false, goalAccepted: Boolean = false,
+    ): Boolean = phase == Phase.READY && when (this) {
+        DIAGNOSTIC -> true
+        TEXT -> sampleAccepted
+        SAARAS -> false
+        GUIDANCE -> guidanceConnected && goalAccepted
+    }
 }
 
 /** Main-thread reducer. Time is elapsedRealtime, including screen-off time. */

@@ -77,6 +77,40 @@ class GuidanceStateTest {
         }
     }
 
+    @Test fun displayNavigationNeedsConnectedGuidanceAndAnAcceptedGoal() {
+        val life = ProbeLifecycle {}
+        fun canOpen(connected: Boolean) = ProbeMode.GUIDANCE.allowsDisplayNavigation(
+            life.phase, guidanceConnected = connected, goalAccepted = flow.goalAccepted,
+        )
+
+        assertTrue(life.start(0))
+        assertFalse(canOpen(false))
+        life.ready()
+        assertFalse(canOpen(false)) // Invite exchange or WebSocket authentication.
+        assertFalse(canOpen(true)) // Connected, with no request yet.
+        flow.beginTurn(1)
+        val ambiguous = flow.requestIntent()
+        assertFalse(canOpen(true)) // Intent pending.
+        assertTrue(flow.acceptIntent(ambiguous, "ASK_CLARIFICATION"))
+        assertFalse(canOpen(true))
+
+        acceptGoal(2)
+        assertFalse(canOpen(false))
+        assertTrue(canOpen(true))
+        assertTrue(life.open(100))
+        assertTrue(life.identify(Screen.FONT, 200))
+        flow.observe(evidence)
+        assertNotNull(flow.requestGuide())
+        assertFalse(canOpen(true)) // Guidance pending on the target screen.
+    }
+
+    @Test fun existingUsbModesKeepTheirNavigationRules() {
+        assertTrue(ProbeMode.DIAGNOSTIC.allowsDisplayNavigation(Phase.READY))
+        assertFalse(ProbeMode.TEXT.allowsDisplayNavigation(Phase.READY))
+        assertTrue(ProbeMode.TEXT.allowsDisplayNavigation(Phase.READY, sampleAccepted = true))
+        assertFalse(ProbeMode.SAARAS.allowsDisplayNavigation(Phase.READY))
+    }
+
     @Test fun displaySizeDoesNotCompleteGoalAndGuidanceCannotRecordInSettings() {
         acceptGoal()
         flow.observe(evidence)
