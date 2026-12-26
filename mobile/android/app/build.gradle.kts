@@ -30,6 +30,8 @@ android {
         versionName = flutter.versionName
     }
 
+    sourceSets.getByName("test").resources.srcDir("../../../contracts")
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -44,5 +46,6 @@ flutter {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
 }

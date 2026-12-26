@@ -10,6 +10,18 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    override fun onPause() {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) ProbeSession.visibleActivityLost()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            ProbeSession.visibleActivityLost()
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
@@ -30,7 +42,7 @@ class MainActivity : FlutterActivity() {
                             requestPermissions(permissions.toTypedArray(), 1)
                             result.success(null)
                         }
-                        "start" -> {
+                        "start", "startText", "startVoice", "startGuidance", "startHostedGuidance" -> {
                             check(hasWindowFocus()) { "Open Sahaj and try Start test again." }
                             check(Build.VERSION.SDK_INT >= 26) { "Use Android 8 or later." }
                             check(ProbeSession.hasMicrophone(this)) { "Allow microphone access first." }
@@ -44,7 +56,18 @@ class MainActivity : FlutterActivity() {
                                 "This phone does not expose the supported Android Display Settings app."
                             }
                             if (!ProbeSession.active) {
-                                ProbeSession.start(this)
+                                val hosted = call.method == "startHostedGuidance"
+                                val guide = call.method == "startGuidance" || hosted
+                                val endpoint = if (hosted) {
+                                    VoiceEndpoint.fromBuildOrigin(call.argument<String>("origin").orEmpty())
+                                } else VoiceEndpoint.USB
+                                val token = if (call.method == "startVoice" || guide) {
+                                    checkNotNull(call.argument<String>("token")) { "Enter the demo credential." }
+                                } else null
+                                ProbeSession.start(
+                                    this, textOnly = call.method == "startText", token = token, guide = guide,
+                                    voiceEndpoint = endpoint,
+                                )
                                 try {
                                     startForegroundService(ProbeMicrophone.startIntent(this, ProbeSession.generation))
                                 } catch (exception: RuntimeException) {
@@ -54,13 +77,37 @@ class MainActivity : FlutterActivity() {
                             }
                             result.success(null)
                         }
+                        "sampleBegin" -> {
+                            check(hasWindowFocus()) { "Hold the button inside Sahaj." }
+                            result.success(ProbeSession.beginSample())
+                        }
+                        "voiceBegin" -> {
+                            check(hasWindowFocus()) { "Hold the button inside Sahaj." }
+                            result.success(ProbeSession.beginVoice())
+                        }
+                        "sampleEnd", "sampleCancel", "voiceEnd", "voiceCancel" -> {
+                            val args = checkNotNull(call.arguments as? Map<*, *>)
+                            fun id(key: String) = when (val value = args[key]) {
+                                is Int -> value.toLong()
+                                is Long -> value
+                                else -> error("Invalid voice press")
+                            }
+                            val press = VoicePress(id("epoch"), id("turn_id"), id("stream_id"))
+                            val cancelled = call.method.endsWith("Cancel") || !hasWindowFocus()
+                            if (call.method.startsWith("voice")) {
+                                ProbeSession.finishVoice(id("session"), press, cancelled)
+                            } else {
+                                ProbeSession.finishSample(id("session"), press, cancelled)
+                            }
+                            result.success(null)
+                        }
                         "openDisplay" -> {
                             check(hasWindowFocus()) { "Return to Sahaj first." }
                             if (ProbeSession.observing) {
                                 result.success(null)
                                 return@setMethodCallHandler
                             }
-                            check(ProbeSession.open()) { "Wait for the Stop notification before opening Settings." }
+                            check(ProbeSession.open()) { "Start the test and wait until Open Display Settings is ready." }
                             try {
                                 startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).setPackage("com.android.settings"))
                             } catch (exception: RuntimeException) {

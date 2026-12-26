@@ -13,6 +13,8 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -20,6 +22,8 @@ import android.view.accessibility.AccessibilityWindowInfo
 
 class SettingsProbe : AccessibilityService() {
     private var outline: View? = null
+    private var caption: TextView? = null
+    private var overlayBounds: Rect? = null
     private var outlinedBounds: Rect? = null
     private var lastResult = ""
     private var events = 0
@@ -135,7 +139,8 @@ class SettingsProbe : AccessibilityService() {
             setLayoutNodes(false)
             return
         }
-        val root = if (android.os.Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
+        val root = if (ProbeSession.guidanceMode) rootInActiveWindow
+            else if (android.os.Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
         if (root == null) {
             diagnostic("window=application root=missing")
             ProbeSession.identify(Screen.UNKNOWN)
@@ -171,12 +176,22 @@ class SettingsProbe : AccessibilityService() {
                 ProbeSession.noTarget()
                 return
             }
+            if (ProbeSession.guidanceMode) {
+                val config = resources.configuration
+                val visible = !obscured && content.contains(target)
+                if (ProbeSession.observeGuidanceTarget(window.id, config.fontScale, config.densityDpi, visible) &&
+                    showHighlight(target, token, content, shortcut)) {
+                    ProbeSession.reportTarget(token)
+                }
+                return
+            }
             if (obscured) {
                 ProbeSession.noTarget("The system shortcut covers Font size. Move the shortcut away to resume.")
             }
             // A fresh semantic match can verify font scale even if the overlay cannot be shown.
-            if (!ProbeSession.observeVerifiedFontScale(token, resources.configuration.fontScale)) return
-            if (!obscured && showHighlight(target, token)) {
+            val config = resources.configuration
+            if (!ProbeSession.observeVerifiedFontScale(token, config.fontScale, config.densityDpi)) return
+            if (!obscured && showHighlight(target, token, content, shortcut)) {
                 ProbeSession.reportTarget(token)
             }
         } finally {
@@ -305,33 +320,52 @@ class SettingsProbe : AccessibilityService() {
             "hiddenBranches=$hiddenBranches " + paths.joinToString(" ")
     }
 
-    private fun showHighlight(bounds: Rect, token: Long): Boolean {
+    private fun showHighlight(bounds: Rect, token: Long, content: Rect, shortcut: Rect?): Boolean {
+        val text = ProbeSession.overlayCaption()
+        val captionHeight = (resources.displayMetrics.density * 52).toInt()
+        val region = Rect(bounds)
+        val captionArea = Rect(bounds.left, bounds.top - captionHeight, bounds.right, bounds.top)
+        val showCaption = text != null && content.contains(captionArea) &&
+            shortcut?.let { Rect.intersects(it, captionArea) } != true
+        if (ProbeSession.guidanceMode && !showCaption) {
+            ProbeSession.acceptedOverlayLost()
+            clearHighlight()
+            return false
+        }
+        if (showCaption) region.top = captionArea.top
         val current = outline
-        if (current != null && outlinedBounds == bounds) {
-            if (!current.isAttachedToWindow || !current.isLaidOut) return false
+        if (current != null && outlinedBounds == bounds && overlayBounds == region) {
+            caption?.let { if (it.text != text) it.text = text }
+            if (!current.isAttachedToWindow || !current.isLaidOut) {
+                ProbeSession.acceptedOverlayLost()
+                return false
+            }
             val location = IntArray(2)
             current.getLocationOnScreen(location)
-            if (location[0] == bounds.left && location[1] == bounds.top &&
-                current.width == bounds.width() && current.height == bounds.height()) return true
+            if (location[0] == region.left && location[1] == region.top &&
+                current.width == region.width() && current.height == region.height()) return true
             ProbeSession.stop("The highlight could not be aligned.")
             return false
         }
-        if (current != null) ProbeSession.noTarget()
+        if (current != null) {
+            if (ProbeSession.acceptedOverlayLost()) return false
+            if (ProbeSession.guidanceMode) clearHighlight() else ProbeSession.noTarget()
+        }
         val manager = getSystemService(WindowManager::class.java)
         val params = WindowManager.LayoutParams(
-            bounds.width(), bounds.height(), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            region.width(), region.height(), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = bounds.left
-            y = bounds.top
+            x = region.left
+            y = region.top
             if (android.os.Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
         }
         try {
-            val view = View(this).apply {
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            val view = FrameLayout(this).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(view: View) {
                         if (outline !== view || ProbeSession.generation != token) return
@@ -347,19 +381,36 @@ class SettingsProbe : AccessibilityService() {
                     override fun onViewDetachedFromWindow(view: View) {
                         if (outline === view && ProbeSession.generation == token) {
                             outline = null
+                            caption = null
+                            overlayBounds = null
                             outlineId = -1
                             outlinedBounds = null
                             ProbeSession.noTarget()
                         }
                     }
                 })
-                background = GradientDrawable().apply {
-                    setColor(Color.TRANSPARENT)
-                    setStroke((resources.displayMetrics.density * 3).toInt(), Color.CYAN)
+                val border = View(this@SettingsProbe).apply {
+                    background = GradientDrawable().apply {
+                        setColor(Color.TRANSPARENT)
+                        setStroke((resources.displayMetrics.density * 3).toInt(), Color.CYAN)
+                    }
+                }
+                addView(border, FrameLayout.LayoutParams(bounds.width(), bounds.height(), Gravity.BOTTOM))
+                if (showCaption) {
+                    caption = TextView(this@SettingsProbe).apply {
+                        setText(text)
+                        setTextColor(Color.WHITE)
+                        setBackgroundColor(0xff162329.toInt())
+                        gravity = Gravity.CENTER
+                        textSize = 14f
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }.also { addView(it, FrameLayout.LayoutParams(region.width(), captionHeight)) }
                 }
             }
             outline = view
             outlinedBounds = Rect(bounds)
+            overlayBounds = region
             manager.addView(view, params)
             probeLog("overlay requested width=${bounds.width()} height=${bounds.height()}")
             // Only a later, independently verified scan may promote a laid-out view.
@@ -374,6 +425,8 @@ class SettingsProbe : AccessibilityService() {
     fun clearHighlight() {
         val view = outline
         outline = null
+        caption = null
+        overlayBounds = null
         outlineId = -1
         outlinedBounds = null
         if (view != null) {

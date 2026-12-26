@@ -1,0 +1,62 @@
+{
+  "controls": [
+    {
+      "v": 1,
+      "type": "turn.begin",
+      "epoch": 1,
+      "turn_id": 7,
+      "stream_id": 9
+    },
+    {
+      "v": 1,
+      "type": "turn.cancel",
+      "epoch": 1,
+      "turn_id": 7,
+      "stream_id": 9
+    },
+    {
+      "v": 1,
+      "type": "turn.begin",
+      "epoch": 2,
+      "turn_id": 8,
+      "stream_id": 10
+    },
+    {
+      "v": 1,
+      "type": "turn.end",
+      "epoch": 2,
+      "turn_id": 8,
+      "stream_id": 10
+    },
+    {
+      "v": 1,
+      "type": "session.stop",
+      "epoch": 2
+    }
+  ],
+  "first_audio": {
+    "epoch": 1,
+    "turn_id": 7,
+    "stream_id": 9,
+    "sequence": 0,
+    "header_hex": "0100000001000000070000000900000000",
+    "payload_bytes": 640
+  },
+  "screen": {
+    "v": 1,
+    "type": "screen.updated",
+    "screen_revision": 4,
+    "eligible": true,
+    "target_id": "font_size",
+    "baseline_font_scale": 1,
+    "font_scale": 1
+  },
+  "rejected": {
+    "v": 1,
+    "type": "guidance.rejected",
+    "epoch": 1,
+    "screen_revision": 3,
+    "target_id": "font_size",
+    "reason": "STALE_SCREEN"
+  }
+}

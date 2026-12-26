@@ -95,9 +95,10 @@ class ProbeMicrophone : Service() {
         probeLog("notification removal requested")
     }
 
-    fun startCapture() {
-        if (ProbeSession.microphone !== this || !ProbeSession.verified || capture != null) return
-        val lease = RecorderLease.acquire() ?: return // freshly verify again on the next watchdog
+    internal fun startCapture(voice: SaarasPress? = null): Boolean {
+        if (ProbeSession.microphone !== this || capture != null) return false
+        if (!ProbeSession.allowsCapture(voice)) return false
+        val lease = RecorderLease.acquire() ?: return false
         var recorder: AudioRecord? = null
         try {
             val minBytes = AudioRecord.getMinBufferSize(
@@ -121,8 +122,9 @@ class ProbeMicrophone : Service() {
                 try {
                     while (lease.running) {
                         val count = device.read(samples, 0, samples.size)
-                        samples.fill(0)
                         if (!lease.accept(count)) break
+                        if (voice != null && !voice.offer(samples, count)) break
+                        samples.fill(0)
                         if (lease.frames == count.toLong()) probeLog("AudioRecord first frames")
                     }
                 } catch (failure: RuntimeException) {
@@ -143,7 +145,9 @@ class ProbeMicrophone : Service() {
             capture = null
             release(recorder, lease)
             ProbeSession.stop("Unable to capture audio. Check microphone access and other apps.")
+            return false
         }
+        return true
     }
 
     private fun release(device: AudioRecord?, lease: RecorderLease) {
