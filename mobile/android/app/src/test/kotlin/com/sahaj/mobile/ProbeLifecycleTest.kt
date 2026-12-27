@@ -21,6 +21,56 @@ class ProbeLifecycleTest {
         assertEquals(Phase.NAVIGATING, life.phase)
     }
 
+    private fun higherSystemOverlap(now: Long) {
+        assertEquals(Selection.UNKNOWN, selectWindow(listOf(app, modal)))
+        assertFalse(life.identify(Screen.UNKNOWN, now))
+        assertEquals(Phase.RECOVERING, life.phase)
+        assertFalse(life.target(life.generation, true))
+    }
+
+    @Test fun transientSystemOverlapAndMissingRootPermitLateVerifiedFont() {
+        launch()
+        higherSystemOverlap(100)
+        assertEquals(Selection.APPLICATION, selectWindow(listOf(app)))
+        val missing = SettingsProbe.classifyRoot(null, "self", false, null)
+        assertEquals(Screen.UNKNOWN, missing)
+        assertFalse(life.identify(missing, 500))
+        assertFalse(life.target(life.generation, true))
+        assertNull(life.failure(1099, true, true, true, true))
+        val font = SettingsProbe.classifyRoot("com.android.settings", "self", true, "Display size and text")
+        assertTrue(life.identify(font, 1099))
+        assertTrue(life.target(life.generation, true))
+        assertEquals(Phase.VERIFIED_TARGET, life.phase)
+    }
+
+    @Test fun persistentHigherSystemOverlapExpiresWithoutExtendingRecovery() {
+        launch()
+        val token = life.generation
+        for (now in listOf(100L, 350L, 600L, 850L, 1099L)) {
+            higherSystemOverlap(now)
+            assertNull(life.failure(now, true, true, true, true))
+        }
+        assertEquals("Window recovery expired.", life.failure(1100, true, true, true, true))
+        life.stop()
+        assertFalse(life.identify(Screen.FONT, 1101))
+        assertFalse(life.target(token, true))
+        assertFalse(life.fontScaleChanged)
+        assertNull(life.fontScaleBaseline)
+    }
+
+    @Test fun notificationStopDuringOverlapRejectsLateFontAndStaleStop() {
+        launch()
+        val token = life.generation
+        higherSystemOverlap(100)
+        assertTrue(life.notificationStop(token))
+        assertEquals(Phase.STOPPING, life.phase)
+        assertFalse(life.identify(Screen.FONT, 120))
+        assertFalse(life.target(token, true))
+        life.closed()
+        assertFalse(life.notificationStop(token))
+        assertEquals(Phase.IDLE, life.phase)
+    }
+
     @Test fun pixelNavigationLosesActiveWindowThenFindsFont() {
         launch()
         assertEquals(Selection.UNKNOWN, selectWindow(listOf(app.copy(active = false))))
