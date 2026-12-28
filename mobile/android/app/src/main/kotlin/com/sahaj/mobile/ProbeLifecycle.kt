@@ -70,6 +70,8 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     val fontScaleChanged get() = fontScale.changed
     private var expires = 0L
     private var transitionEnd = 0L
+    private var recoveryStart = 0L
+    private var rotationEnd = 0L
     val observing get() = phase in observingPhases
     val active get() = phase != Phase.IDLE && phase != Phase.STOPPING
     fun current(token: Long) = active && token == generation
@@ -79,7 +81,8 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
         generation++
         fontScale = FontScaleCheck()
         expires = now + 120_000
-        transitionEnd = now + 5_000
+        rotationEnd = 0L
+        transitionEnd = now + STARTUP_MS
         phase = Phase.STARTING
         return true
     }
@@ -97,7 +100,23 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     fun open(now: Long): Boolean {
         if (phase != Phase.READY) return false
         phase = Phase.LAUNCHING
-        transitionEnd = now + 5_000
+        transitionEnd = now + STARTUP_MS
+        return true
+    }
+
+    // Rebuilding the window gets at most the existing launch budget. If UNKNOWN
+    // arrived first, charge the elapsed recovery time against that same budget.
+    fun rotation(token: Long, now: Long): Boolean {
+        if (!current(token) || !observing || phase == Phase.LAUNCHING || now >= expires) return false
+        if (phase == Phase.RECOVERING) {
+            if (now >= transitionEnd) return false
+        } else {
+            recoveryStart = now
+            phase = Phase.RECOVERING
+        }
+        if (rotationEnd <= recoveryStart) rotationEnd = minOf(expires, recoveryStart + STARTUP_MS)
+        transitionEnd = rotationEnd
+        invalidate()
         return true
     }
 
@@ -118,6 +137,7 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     // Only a fresh FONT result authorizes traversal. Attachment alone never grants capture.
     fun identify(screen: Screen, now: Long): Boolean {
         if (!observing) return false
+        if (phase == Phase.RECOVERING && now >= transitionEnd) return false
         when (screen) {
             Screen.SELF -> if (phase != Phase.LAUNCHING) stop()
             Screen.UNSUPPORTED -> stop()
@@ -128,7 +148,8 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
             Screen.UNKNOWN -> {
                 if (phase != Phase.LAUNCHING && phase != Phase.RECOVERING) {
                     phase = Phase.RECOVERING
-                    transitionEnd = now + 1_000 // four watchdog intervals, never extended by events
+                    recoveryStart = now
+                    transitionEnd = if (now < rotationEnd) rotationEnd else now + RECOVERY_MS
                     invalidate()
                 }
             }
@@ -154,6 +175,7 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     fun target(token: Long, attached: Boolean): Boolean {
         if (!acceptsTarget(token)) return false
         phase = if (attached) Phase.VERIFIED_TARGET else Phase.NAVIGATING
+        if (attached) rotationEnd = 0L
         if (!attached) invalidate()
         return attached
     }
@@ -169,6 +191,8 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     }
 
     private companion object {
+        const val RECOVERY_MS = 1_000L
+        const val STARTUP_MS = 5_000L
         val observingPhases = setOf(Phase.LAUNCHING, Phase.NAVIGATING, Phase.VERIFIED_TARGET, Phase.RECOVERING)
     }
 }

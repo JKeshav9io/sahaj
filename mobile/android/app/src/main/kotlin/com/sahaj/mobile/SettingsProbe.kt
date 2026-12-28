@@ -19,8 +19,12 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.sahaj.mobile.assistance.ScreenWindow
+import com.sahaj.mobile.assistance.adapters.SettingsNodes
+import com.sahaj.mobile.assistance.adapters.SettingsShadow
 
 class SettingsProbe : AccessibilityService() {
+    private val shadow = SettingsShadow(SettingsNodes, SystemClock::elapsedRealtime)
     private var outline: View? = null
     private var caption: TextView? = null
     private var overlayBounds: Rect? = null
@@ -41,6 +45,9 @@ class SettingsProbe : AccessibilityService() {
     }
 
     fun expectDisplay() {
+        shadow.reset()
+        observationToken = ProbeSession.generation
+        orientation = resources.configuration.orientation
         traceAttempts.fill(0)
         events = 0
         nextDiagnostic = 0
@@ -62,12 +69,17 @@ class SettingsProbe : AccessibilityService() {
             probeLog("event count=$events type=${event.eventType} source=$source")
         }
         // Event senders include overlays and outgoing activities. Validate the live window instead.
+        if (event.packageName?.toString() != packageName) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) shadow.contentChanged()
+            else shadow.invalidate()
+        }
         inspect(event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
     }
 
     private fun diagnostic(result: String) {
         val now = SystemClock.elapsedRealtime()
-        val selectionChanged = result.substringAfter("method=", "") != lastResult.substringAfter("method=", "")
+        val selectionChanged = result.substringAfter("method=", result.substringBefore(' ')) !=
+            lastResult.substringAfter("method=", lastResult.substringBefore(' '))
         if (result == lastResult || (!selectionChanged && now < nextDiagnostic)) return
         probeLog(result)
         nextDiagnostic = now + 500
@@ -77,9 +89,26 @@ class SettingsProbe : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (ProbeSession.observer !== this || !ProbeSession.observing) return
-        probeLog("configuration fontScale=${newConfig.fontScale}")
+        probeLog("configuration changed")
+        finishShadowInterval()
         ProbeSession.noTarget()
         inspect()
+    }
+
+    private var orientation = Configuration.ORIENTATION_UNDEFINED
+    private var observationToken = -1L
+
+    // A window callback can precede the configuration callback. Consult current
+    // resources before expiry validation and consume each real orientation change once.
+    private fun checkOrientation() {
+        val current = resources.configuration.orientation
+        if (current == Configuration.ORIENTATION_UNDEFINED || current == orientation) return
+        val previous = orientation
+        orientation = current
+        if (previous == Configuration.ORIENTATION_UNDEFINED) return
+        shadow.invalidate()
+        nextScan = 0L
+        ProbeSession.rotation(this, observationToken)
     }
 
     private var nextScan = 0L
@@ -87,8 +116,10 @@ class SettingsProbe : AccessibilityService() {
     private var outlineId = -1
 
     fun inspect(contentEvent: Boolean = false) {
-        if (ProbeSession.observer !== this || !ProbeSession.observing || !ProbeSession.validate()) return
+        if (ProbeSession.observer !== this || !ProbeSession.observing || observationToken != ProbeSession.generation) return
         try {
+            checkOrientation()
+            if (!ProbeSession.validate()) return
             val snapshot = windows
             try {
                 inspectWindows(snapshot, contentEvent)
@@ -96,13 +127,19 @@ class SettingsProbe : AccessibilityService() {
                 @Suppress("DEPRECATION")
                 if (android.os.Build.VERSION.SDK_INT < 33) snapshot.forEach { it.recycle() }
             }
-        } catch (failure: RuntimeException) {
-            probeLog("inspection failure=${failure.javaClass.simpleName}")
+        } catch (_: RuntimeException) {
+            probeLog("inspection failure")
             ProbeSession.stop("Android could not verify the font size control.")
         }
     }
 
-    private fun inspectWindows(snapshot: List<AccessibilityWindowInfo>, contentEvent: Boolean) {
+    private class Foreground(
+        val window: AccessibilityWindowInfo?, val content: Rect, val shortcut: Rect?, val facts: List<WindowFacts>,
+    ) {
+        val selection = selectWindow(facts)
+    }
+
+    private fun foreground(snapshot: List<AccessibilityWindowInfo>): Foreground {
         val window = snapshot.singleOrNull { it.isActive }
         val content = Rect()
         window?.getBoundsInScreen(content)
@@ -130,11 +167,18 @@ class SettingsProbe : AccessibilityService() {
                 bounds.isEmpty || content.isEmpty || Rect.intersects(bounds, content), edge,
             )
         }
-        val selection = selectWindow(facts)
+        return Foreground(window, content, shortcut, facts)
+    }
+
+    private fun inspectWindows(snapshot: List<AccessibilityWindowInfo>, contentEvent: Boolean) {
+        val live = foreground(snapshot)
+        val window = live.window
+        val content = live.content
+        val shortcut = live.shortcut
+        val selection = live.selection
         if (selection != Selection.APPLICATION || window == null || content.isEmpty) {
-            diagnostic("window=$selection count=${facts.size} type=${window?.type} active=${window != null} " +
-                "focused=${window?.isFocused} layer=${window?.layer} " +
-                "higher=" + facts.take(6).joinToString { "${it.layer}/sys=${it.system}/overlap=${it.overlapsContent}/edge=${it.edgeShortcut}" })
+            shadow.invalidate()
+            diagnostic(windowDiagnostic(selection, live.facts, content.isEmpty))
             ProbeSession.identify(if (selection == Selection.SYSTEM) Screen.SYSTEM else Screen.UNKNOWN)
             setLayoutNodes(false)
             return
@@ -142,7 +186,8 @@ class SettingsProbe : AccessibilityService() {
         val root = if (ProbeSession.guidanceMode) rootInActiveWindow
             else if (android.os.Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
         if (root == null) {
-            diagnostic("window=application root=missing")
+            shadow.invalidate()
+            diagnostic("window=MISSING_ROOT")
             ProbeSession.identify(Screen.UNKNOWN)
             setLayoutNodes(false)
             return
@@ -152,13 +197,21 @@ class SettingsProbe : AccessibilityService() {
             val screen = classifyRoot(source, packageName, root.windowId == window.id,
                 if (source == SETTINGS) window.title else null)
             if (lastWindowId != window.id) {
+                shadow.invalidate()
                 ProbeSession.noTarget()
                 lastWindowId = window.id
                 nextScan = 0
             }
             if (!ProbeSession.identify(screen)) {
+                shadow.invalidate()
                 setLayoutNodes(false)
-                diagnostic("window=application focused=${window.isFocused} layer=${window.layer} root=true screen=$screen")
+                val reason = when {
+                    source.isNullOrEmpty() -> "MISSING_OWNER"
+                    source == SETTINGS && root.windowId != window.id -> "ROOT_WINDOW_MISMATCH"
+                    screen == Screen.UNKNOWN -> "MISSING_TITLE"
+                    else -> screen.name
+                }
+                diagnostic("window=$reason")
                 return
             }
             val now = SystemClock.elapsedRealtime()
@@ -168,34 +221,90 @@ class SettingsProbe : AccessibilityService() {
             nextScan = now + 100
             val token = ProbeSession.generation
             ProbeSession.noteInspection()
+            val layouts = includeLayouts
             val target = findFontSize(root, window)
-            val obscured = target != null && shortcut?.let { Rect.intersects(it, target) } == true
-            if (obscured && !shortcutObscuredTarget) probeLog("target obscured by system shortcut")
-            shortcutObscuredTarget = obscured
-            if (target == null) {
-                ProbeSession.noTarget()
-                return
-            }
-            if (ProbeSession.guidanceMode) {
-                val config = resources.configuration
-                val visible = !obscured && content.contains(target)
-                if (ProbeSession.observeGuidanceTarget(window.id, config.fontScale, config.densityDpi, visible) &&
-                    showHighlight(target, token, content, shortcut)) {
-                    ProbeSession.reportTarget(token)
-                }
-                return
-            }
-            if (obscured) {
-                ProbeSession.noTarget("The system shortcut covers Font size. Move the shortcut away to resume.")
-            }
-            // A fresh semantic match can verify font scale even if the overlay cannot be shown.
-            val config = resources.configuration
-            if (!ProbeSession.observeVerifiedFontScale(token, config.fontScale, config.densityDpi)) return
-            if (!obscured && showHighlight(target, token, content, shortcut)) {
-                ProbeSession.reportTarget(token)
+            handleLegacyTarget(target, shortcut, content, token, window)
+            if (layouts != includeLayouts) shadow.invalidate()
+            else if (ProbeSession.debugBuild && ProbeSession.observing) {
+                compareShadow(live, window, root, token, target)
             }
         } finally {
             releaseNode(root)
+        }
+    }
+
+    private fun handleLegacyTarget(
+        target: Rect?, shortcut: Rect?, content: Rect, token: Long, window: AccessibilityWindowInfo,
+    ) {
+        val obscured = target != null && shortcut?.let { Rect.intersects(it, target) } == true
+        if (obscured && !shortcutObscuredTarget) probeLog("target obscured by system shortcut")
+        shortcutObscuredTarget = obscured
+        if (target == null) {
+            ProbeSession.noTarget()
+            return
+        }
+        if (ProbeSession.guidanceMode) {
+            val config = resources.configuration
+            val visible = !obscured && content.contains(target)
+            if (ProbeSession.observeGuidanceTarget(window.id, config.fontScale, config.densityDpi, visible) &&
+                showHighlight(target, token, content, shortcut)) {
+                ProbeSession.reportTarget(token)
+            }
+            return
+        }
+        if (obscured) {
+            ProbeSession.noTarget("The system shortcut covers Font size. Move the shortcut away to resume.")
+        }
+        // A fresh semantic match can verify font scale even if the overlay cannot be shown.
+        val config = resources.configuration
+        if (!ProbeSession.observeVerifiedFontScale(token, config.fontScale, config.densityDpi)) return
+        if (!obscured && showHighlight(target, token, content, shortcut)) {
+            ProbeSession.reportTarget(token)
+        }
+    }
+
+    private fun Rect.box() = ScreenBox(left, top, right, bottom)
+
+    private fun shadowWindow(live: Foreground, window: AccessibilityWindowInfo, token: Long): ScreenWindow {
+        val config = resources.configuration
+        return ScreenWindow(
+            ProbeSession.permitsShadow(this, token), live.selection, window.isFocused, Screen.FONT,
+            window.id, if (android.os.Build.VERSION.SDK_INT >= 33) window.displayId else 0,
+            Rect().also(window::getBoundsInScreen).box(), live.content.box(), live.shortcut?.box(),
+            config.fontScale, config.densityDpi,
+        )
+    }
+
+    // The legacy decision is already final. Borrow the scan root, then verify against fresh windows.
+    private fun compareShadow(
+        live: Foreground, window: AccessibilityWindowInfo, root: AccessibilityNodeInfo, token: Long, target: Rect?,
+    ) {
+        try {
+            val expected = shadowWindow(live, window, token)
+            val visible = target?.takeIf { live.content.contains(it) &&
+                live.shortcut?.let { shortcut -> Rect.intersects(it, shortcut) } != true }
+            shadow.compare(expected, root, visible?.box()) { stillCurrent(expected, token) }?.let(::probeLog)
+        } catch (_: RuntimeException) {
+            probeLog(shadow.unavailable())
+        }
+    }
+
+    private fun stillCurrent(expected: ScreenWindow, token: Long): Boolean {
+        val snapshot = windows
+        try {
+            val live = foreground(snapshot)
+            val window = live.window ?: return false
+            if (shadowWindow(live, window, token) != expected || classifyTitle(window.title) != Screen.FONT) return false
+            val root = rootInActiveWindow ?: return false
+            try {
+                val meta = SettingsNodes.metadata(root, expected)
+                return meta.owned && !meta.restricted && meta.visible && meta.enabled
+            } finally {
+                releaseNode(root)
+            }
+        } finally {
+            @Suppress("DEPRECATION")
+            if (android.os.Build.VERSION.SDK_INT < 33) snapshot.forEach { it.recycle() }
         }
     }
 
@@ -258,7 +367,7 @@ class SettingsProbe : AccessibilityService() {
         val result = FontTarget.resolve(tree ?: Control(), tree == null || failure != null)
         diagnostic("target scan nodes=$visited hidden=$skipped nativeRanges=$rawRanges " +
             "filter=${failure ?: "ok"} ${result.diagnostic}")
-        if (trace != null && failure == null && trace.hasFontEvidence) {
+        if (trace != null && failure == null && (trace.hasFontEvidence || traceAttempts[mode] == 4)) {
             probeLog(trace.summary(includeLayouts))
             traceAttempts[mode] = 4
         }
@@ -285,6 +394,8 @@ class SettingsProbe : AccessibilityService() {
         private val path = arrayOfNulls<String>(25)
         private val paths = mutableListOf<String>()
         private var frames = 0
+        private var titles = 0
+        private var endpoints = 0
         private var hiddenFrames = 0
         private var hiddenBranches = 0
         var hasFontEvidence = false
@@ -308,6 +419,8 @@ class SettingsProbe : AccessibilityService() {
             val rect = Rect().also(node::getBoundsInScreen)
             val valid = !rect.isEmpty && window.contains(rect)
             if (part == Part.FRAME) frames++
+            if (part == Part.FONT_TITLE || part == Part.OTHER_TITLE) titles++
+            if (part == Part.MINUS || part == Part.PLUS || part == Part.OTHER_BUTTON) endpoints++
             path[depth] = "$ordinal/$role/${node.childCount}" + (if (valid) "" else "!bounds") +
                 (if (part == Part.FRAME) "/slider" else "")
             if (part == Part.FONT_TITLE || part == Part.PLUS || part == Part.MINUS) {
@@ -316,11 +429,17 @@ class SettingsProbe : AccessibilityService() {
             }
         }
 
-        fun summary(layouts: Boolean) = "structure layouts=$layouts frames=$frames hiddenFrames=$hiddenFrames " +
+        fun summary(layouts: Boolean) = "structure layouts=$layouts titles=$titles endpoints=$endpoints " +
+            "frames=$frames hiddenFrames=$hiddenFrames " +
             "hiddenBranches=$hiddenBranches " + paths.joinToString(" ")
     }
 
     private fun showHighlight(bounds: Rect, token: Long, content: Rect, shortcut: Rect?): Boolean {
+        // During relayout a valid semantic frame can still be outside the live viewport.
+        if (bounds.isEmpty || !content.contains(bounds)) {
+            ProbeSession.noTarget()
+            return false
+        }
         val text = ProbeSession.overlayCaption()
         val captionHeight = (resources.displayMetrics.density * 52).toInt()
         val region = Rect(bounds)
@@ -412,11 +531,11 @@ class SettingsProbe : AccessibilityService() {
             outlinedBounds = Rect(bounds)
             overlayBounds = region
             manager.addView(view, params)
-            probeLog("overlay requested width=${bounds.width()} height=${bounds.height()}")
+            probeLog("overlay requested")
             // Only a later, independently verified scan may promote a laid-out view.
             return false
-        } catch (failure: RuntimeException) {
-            probeLog("overlay failure=${failure.javaClass.simpleName}")
+        } catch (_: RuntimeException) {
+            probeLog("overlay failure")
             ProbeSession.stop("Android could not draw the accessibility highlight.")
             return false
         }
@@ -439,7 +558,16 @@ class SettingsProbe : AccessibilityService() {
         }
     }
 
+    // Separate counts before and after rotation or a scale change. Earlier matches cannot
+    // establish parity on the new layout. Keep this summary independent of the event log budget.
+    private fun finishShadowInterval() {
+        shadow.reset()?.let { if (ProbeSession.debugBuild) android.util.Log.i("SahajProbe", it) }
+    }
+
     fun reset() {
+        observationToken = -1L
+        orientation = Configuration.ORIENTATION_UNDEFINED
+        finishShadowInterval()
         shortcutObscuredTarget = false
         setLayoutNodes(false)
         lastWindowId = -1
@@ -457,7 +585,7 @@ class SettingsProbe : AccessibilityService() {
             0
         }
         serviceInfo = info
-        probeLog("accessibility events enabled=$enabled mask=${info.eventTypes}")
+        probeLog("accessibility events enabled=$enabled")
     }
 
     override fun onInterrupt() {
@@ -465,6 +593,7 @@ class SettingsProbe : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        shadow.invalidate()
         probeLog("accessibility disconnected")
         if (ProbeSession.observer === this) {
             ProbeSession.stop("The accessibility service disconnected.")
@@ -480,6 +609,22 @@ class SettingsProbe : AccessibilityService() {
         private val DISPLAY_TITLES = setOf("display", "display and touch")
         private val ALLOWED_TITLES = DISPLAY_TITLES + setOf("font size", "display size and text", "display size and font")
 
+        // Describe rejected window facts without recording identities, layers, titles or coordinates.
+        internal fun windowDiagnostic(selection: Selection, facts: List<WindowFacts>, empty: Boolean): String {
+            val active = facts.singleOrNull { it.active }
+            val higher = facts.filter { !it.active && !it.ownOutline && it.layer >= (active?.layer ?: Int.MAX_VALUE) }
+            val reason = when {
+                selection == Selection.SYSTEM -> "SYSTEM_UI"
+                active == null -> "NO_UNIQUE_ACTIVE"
+                !active.application -> "NON_APPLICATION"
+                empty -> "EMPTY_CONTENT"
+                facts.any { !it.active && it.focused } -> "OTHER_FOCUSED"
+                else -> "OBSTRUCTED"
+            }
+            return "window=$reason count=${facts.size} systemOverlap=${higher.count { it.system && it.overlapsContent }} " +
+                "edge=${higher.count { it.edgeShortcut }} other=${higher.count { !it.system }}"
+        }
+
         fun isEnabled(context: Context): Boolean {
             val manager = context.getSystemService(AccessibilityManager::class.java)
             val component = ComponentName(context, SettingsProbe::class.java)
@@ -491,7 +636,7 @@ class SettingsProbe : AccessibilityService() {
         private const val OTHER = 2
         private val spaces = Regex("[\\s\\p{Z}]+")
 
-        private fun normalize(text: CharSequence?): String =
+        internal fun normalize(text: CharSequence?): String =
             text?.toString().orEmpty().lowercase().replace("&", " and ").replace(spaces, " ").trim()
 
         internal fun classifyRoot(source: String?, self: String, sameWindow: Boolean, title: CharSequence?): Screen =

@@ -9,6 +9,107 @@ class ProbeLifecycleTest {
     private val app = WindowFacts(3, true, true, true, false, false, true)
     private val modal = WindowFacts(4, false, false, false, true, false, true)
 
+    private fun failure(now: Long) = life.failure(now, true, true, true, true)
+
+    @Test fun partialRotationRecoveryDoesNotRenewTheBudget() {
+        launch()
+        val token = life.generation
+        assertTrue(life.rotation(token, 100))
+        assertTrue(life.identify(Screen.FONT, 1250))
+        assertFalse(life.target(token, false))
+        higherSystemOverlap(1500)
+        assertTrue(life.rotation(token, 4300))
+        assertNull(failure(5099))
+        assertEquals("Window recovery expired.", failure(5100))
+    }
+
+    @Test fun rotationCannotOverrideLockOrSessionExpiry() {
+        launch()
+        assertTrue(life.rotation(life.generation, 119500))
+        assertNotNull(life.failure(119600, false, true, true, true))
+        assertNotNull(life.failure(119600, true, true, false, true))
+        assertNull(failure(119999))
+        assertEquals("The two-minute test expired.", failure(120000))
+        assertFalse(life.rotation(life.generation, 120000))
+    }
+
+    @Test fun systemPauseDuringRotationStillRequiresStop() {
+        launch()
+        assertTrue(life.rotation(life.generation, 100))
+        assertFalse(life.identify(Screen.SYSTEM, 200))
+        assertEquals(Phase.PAUSED_FOR_SYSTEM_UI, life.phase)
+        assertFalse(life.rotation(life.generation, 300))
+        assertFalse(life.identify(Screen.FONT, 400))
+        assertTrue(life.notificationStop(life.generation))
+    }
+
+    @Test fun rotationImmediatelyRevokesVerifiedTargetAndRequiresANewFontScan() {
+        launch()
+        val token = life.generation
+        assertTrue(life.identify(Screen.FONT, 10))
+        assertTrue(life.target(token, true))
+        val before = invalidations
+        assertTrue(life.rotation(token, 100))
+        assertEquals(before + 1, invalidations)
+        assertFalse(life.target(token, true))
+        assertFalse(life.observeVerifiedFontScale(token, 1.2f))
+        higherSystemOverlap(1100)
+        assertNull(failure(1500))
+        assertTrue(life.identify(Screen.FONT, 1600))
+        assertEquals(Phase.NAVIGATING, life.phase)
+        assertTrue(life.target(token, true))
+        higherSystemOverlap(1700)
+        assertEquals("Window recovery expired.", failure(2700))
+    }
+
+    @Test fun rotationDuringUnknownUsesOriginalStartEvenAfterRepeatedCallbacks() {
+        launch()
+        higherSystemOverlap(100)
+        val token = life.generation
+        assertTrue(life.rotation(token, 1099))
+        for (time in listOf(1100L, 2100L, 4100L, 5099L)) {
+            higherSystemOverlap(time)
+            assertTrue(life.rotation(token, time))
+            assertNull(failure(time))
+        }
+        assertFalse(life.rotation(token, 5100))
+        assertEquals("Window recovery expired.", failure(5100))
+        assertFalse(life.identify(Screen.FONT, 5100))
+        assertFalse(life.target(token, true))
+    }
+
+    @Test fun lateOrientationCannotReviveExpiredOrdinaryRecovery() {
+        launch()
+        higherSystemOverlap(100)
+        assertFalse(life.rotation(life.generation, 1100))
+        assertEquals("Window recovery expired.", failure(1100))
+    }
+
+    @Test fun stopDuringRotationIsTerminalEvenAcrossNewSession() {
+        launch()
+        val old = life.generation
+        assertTrue(life.rotation(old, 100))
+        assertTrue(life.notificationStop(old))
+        assertFalse(life.rotation(old, 150))
+        assertFalse(life.identify(Screen.FONT, 200))
+        life.closed()
+        launch()
+        assertFalse(life.rotation(old, 300))
+        assertEquals(Phase.NAVIGATING, life.phase)
+        higherSystemOverlap(400)
+        assertEquals("Window recovery expired.", failure(1400))
+    }
+
+    @Test fun nonRotationRecoveryIsNotAnIndependentStaleTimer() {
+        launch()
+        higherSystemOverlap(100)
+        assertTrue(life.identify(Screen.FONT, 1099))
+        assertNull(failure(1100))
+        higherSystemOverlap(1200)
+        assertNull(failure(2199))
+        assertEquals("Window recovery expired.", failure(2200))
+    }
+
     private fun launch() {
         assertTrue(life.start(0))
         assertFalse(life.start(1))
@@ -56,6 +157,52 @@ class ProbeLifecycleTest {
         assertFalse(life.target(token, true))
         assertFalse(life.fontScaleChanged)
         assertNull(life.fontScaleBaseline)
+    }
+
+    @Test fun recoveryExpiresBeforeLateFontCanStartItsFirstInspection() {
+        launch()
+        var inspections = 0
+        // ProbeSession.validate runs before window selection, including on watchdog ticks.
+        fun observe(now: Long, windows: List<WindowFacts>) {
+            if (life.failure(now, true, true, true, true) != null) {
+                life.stop()
+                return
+            }
+            val screen = if (selectWindow(windows) == Selection.APPLICATION) Screen.FONT else Screen.UNKNOWN
+            if (life.identify(screen, now)) inspections++
+        }
+        for (time in listOf(100L, 350L, 600L, 850L, 1099L)) observe(time, listOf(app, modal))
+        assertEquals(Phase.RECOVERING, life.phase)
+        observe(1100, listOf(app))
+        assertEquals(Phase.STOPPING, life.phase)
+        assertEquals(0, inspections)
+    }
+
+    @Test fun selectorFailureAfterRecoveryIsNotWindowExpiry() {
+        launch()
+        higherSystemOverlap(100)
+        assertFalse(life.identify(Screen.DISPLAY, 500))
+        assertEquals(Phase.NAVIGATING, life.phase)
+        assertTrue(life.identify(Screen.FONT, 1500))
+        val compact = Control(children = listOf(Control(Part.FONT_TITLE), Control(Part.MINUS), Control(Part.PLUS)))
+        val result = FontTarget.resolve(compact, false)
+        assertTrue(result.needsLayoutNodes)
+        assertNull(result.box)
+        assertFalse(life.target(life.generation, attached = false))
+        assertNull(life.failure(2500, true, true, true, true))
+        assertEquals(Phase.NAVIGATING, life.phase)
+    }
+
+    @Test fun focusedSystemControlDuringRecoveryPausesInsteadOfRetrying() {
+        launch()
+        higherSystemOverlap(100)
+        assertEquals(Selection.SYSTEM, selectWindow(listOf(app, modal.copy(focused = true))))
+        assertFalse(life.identify(Screen.SYSTEM, 200))
+        assertEquals(Phase.PAUSED_FOR_SYSTEM_UI, life.phase)
+        assertFalse(life.observing)
+        assertNull(life.failure(1100, true, true, true, true))
+        assertFalse(life.identify(Screen.FONT, 1200))
+        assertTrue(life.notificationStop(life.generation))
     }
 
     @Test fun notificationStopDuringOverlapRejectsLateFontAndStaleStop() {

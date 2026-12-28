@@ -16,6 +16,21 @@ import android.util.Log
 import okhttp3.Call
 import org.json.JSONObject
 
+// Keep UI and transport messages out of logcat, even when an unexpected caller supplies the reason.
+internal fun stopCode(reason: String): String = when (reason) {
+    "Window recovery expired." -> "RECOVERY_EXPIRED"
+    "Timed out waiting for Display Settings." -> "LAUNCH_EXPIRED"
+    "The two-minute test expired." -> "SESSION_EXPIRED"
+    "Stop tapped in notification.", "Test notification dismissed." -> "NOTIFICATION_STOP"
+    "Stopped from Sahaj." -> "USER_STOP"
+    "The phone locked or the display turned off.", "The screen turned off." -> "LOCKED"
+    "Unsupported app or Settings page." -> "UNSUPPORTED"
+    "Returned to Sahaj." -> "RETURNED"
+    "Android could not verify the font size control." -> "INSPECTION_FAILED"
+    "The highlight could not be aligned.", "Android could not draw the accessibility highlight." -> "OVERLAY_FAILED"
+    else -> "OTHER"
+}
+
 // Only fixed diagnostic categories, lifecycle reasons and numeric counters go here.
 private var logBudget = 120
 @Synchronized internal fun probeLog(message: String) {
@@ -118,7 +133,7 @@ internal object ProbeSession {
         inspected = 0
         audioFrames = 0
         message = "Waiting for the Stop notification."
-        probeLog("session start id=$generation sdk=${Build.VERSION.SDK_INT} counters reset")
+        probeLog("session start mode=$mode counters reset")
         if (endpoint.hosted) {
             val session = generation
             hostedExchange = endpoint.exchange(checkNotNull(token)) { issued, error ->
@@ -140,9 +155,16 @@ internal object ProbeSession {
     fun serviceReady(service: ProbeMicrophone, token: Long): Boolean {
         if (!life.current(token) || life.phase != Phase.STARTING) return false
         microphone = service
-        probeLog("microphone foreground service ready id=$token")
+        probeLog("microphone foreground service ready")
         return validate()
     }
+
+    // Read-only counterpart to validate. A diagnostic must never transition the session.
+    fun permitsShadow(service: SettingsProbe, token: Long): Boolean =
+        debugBuild && observer === service && observing && life.current(token) &&
+            life.failure(SystemClock.elapsedRealtime(), isUnlocked(app), hasMicrophone(app),
+                SettingsProbe.isEnabled(app), ProbeMicrophone.notificationsAllowed(app) &&
+                    microphone?.hasStopAction() == true) == null
 
     fun validate(): Boolean {
         if (!active) return false
@@ -165,7 +187,7 @@ internal object ProbeSession {
                 message = if (guidanceMode && !guidanceReady) "Connecting to the 105B guidance gateway."
                 else if (voiceToken != null) "Hold to connect. Speak when the panel says Listening."
                 else if (textOnly) "Hold to submit the sample Font size request." else "Pull down the notification shade and expand Sahaj Settings test under silent notifications. If Stop is missing, stop here."
-                probeLog("notification active with Stop id=$generation")
+                probeLog("notification active with Stop")
             }
             active
         } catch (_: RuntimeException) {
@@ -310,6 +332,12 @@ internal object ProbeSession {
         return true
     }
 
+    fun rotation(service: SettingsProbe, token: Long) {
+        if (observer !== service || !life.rotation(token, SystemClock.elapsedRealtime())) return
+        probeLog("recovery reason=ROTATION")
+        message = "Checking the active window. Microphone and highlight are off."
+    }
+
     fun identify(screen: Screen): Boolean {
         val old = life.phase
         val scan = life.identify(screen, SystemClock.elapsedRealtime())
@@ -443,14 +471,14 @@ internal object ProbeSession {
             if (life.fontScaleBaseline == null) stop("Invalid font scale baseline.")
             return false
         }
-        if (!hadBaseline) probeLog("fontScale baseline=$scale")
-        if (!alreadyChanged && life.fontScaleChanged) probeLog("font size change detected fontScale=$scale")
+        if (!hadBaseline) probeLog("fontScale baseline established")
+        if (!alreadyChanged && life.fontScaleChanged) probeLog("font size change detected")
         textFlow?.let { flow ->
             val screen = SettingsVoiceScreen(++screenRevision, true, FONT_SIZE_TARGET, life.fontScaleBaseline, scale)
             val before = flow.progress
             val after = flow.observe(screen, densityDpi)
             if (!hadBaseline || before != after) {
-                probeLog("text guidance progress=$after baseline_font_scale=${screen.baselineFontScale} font_scale=$scale")
+                probeLog("text guidance progress=$after")
             }
         }
         return true
@@ -528,7 +556,7 @@ internal object ProbeSession {
             microphone?.removeNotification()
             app.stopService(Intent(app, ProbeMicrophone::class.java))
             message = reason
-            probeLog("session stop reason=$reason inspections=$inspected target=$reachedTarget changed=${life.fontScaleChanged} goalComplete=${progress == FontSizeProgress.COMPLETE} frames=$audioFrames")
+            probeLog("session stop reason=${stopCode(reason)} inspections=$inspected target=$reachedTarget changed=${life.fontScaleChanged} goalComplete=${progress == FontSizeProgress.COMPLETE} frames=$audioFrames")
             if (microphone == null) life.closed()
         }
     }

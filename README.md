@@ -4,7 +4,7 @@ Someone who knows exactly which photo they want to send may still need help find
 
 Sahaj is a multilingual voice assistant being designed for older adults and people with limited digital literacy. It helps people ask in their own words, hear one step at a time and see which control an instruction refers to. Planned Form Assist would explain browser forms. Optional Document Assist would answer questions about a PDF the user chooses. The user stays in control.
 
-**Day 2 Settings voice guidance passed on Pixel 8 Pro, Android 17, over USB and over hosted TLS/WSS using cellular internet with USB disconnected. Dedicated Wi-Fi coverage remains unverified.**
+**Sahaj currently guides users through increasing Font size in Android Settings.** Voice guidance passed on a Pixel 8 Pro running Android 17 over USB and hosted TLS/WSS on cellular. The [local text-only test](mobile/README.md#text-only-settings-check) also works without a gateway or provider key.
 
 In the debug APK, hold to talk and ask for larger text. Saaras transcribes the request and Sarvam 105B classifies the intent and proposes a step. Kotlin validates the proposal against the live Font size control and highlights it. Bulbul speaks the approved instruction after Kotlin accepts it. You adjust the control yourself, and Kotlin verifies that the font scale increased. The [USB setup and Pixel results](mobile/README.md#usb-voice-to-voice-settings-test) cover the tested path.
 
@@ -155,10 +155,12 @@ The repository also includes a hosted FastAPI entry point for the same two route
 | Scope | Status |
 | --- | --- |
 | Current implementation | Debug Settings guidance with Saaras push-to-talk, 105B intent and guidance, Kotlin validation and Bulbul playback over USB or hosted TLS/WSS. |
+| Completed milestones | M0 assessed cross-app feasibility. M1 added a local [shared screen observer](mobile/README.md#shared-screen-observation) in debug shadow mode. The existing Settings workflow still controls highlights and guidance. |
+| Next milestone | M2 will define the shared session protocol and add an opt-in Settings path. The current voice workflow still uses v1. |
 | Verified on Pixel 8 Pro | USB clarification, playback interruption and restart recovery. Hosted cellular with USB disconnected covered explicit intent, live target guidance, manual Font size adjustment, Stop and fresh-session recovery after network loss. |
 | Planned | Broader app and Settings coverage, Form Assist, preferences and offline guides. Confirmed dictation and Document Assist remain optional. |
 
-Device evidence covers one Pixel 8 Pro. Broader Android compatibility, hosted CI results, end-of-speech to audible latency and reliability beyond the tested cases remain unverified. See the [physical verification results](mobile/README.md#day-2-pixel-results).
+Device evidence covers one Pixel 8 Pro. Broader Android compatibility, dedicated Wi-Fi, hosted CI results, end-of-speech to audible latency and reliability beyond the tested cases remain unverified. See the [voice results](mobile/README.md#day-2-pixel-results) and [M1 results](mobile/README.md#m1-verification).
 
 ## Acknowledgements
 

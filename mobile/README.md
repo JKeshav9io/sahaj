@@ -1,5 +1,36 @@
 # Sahaj Android
 
+## Text-only Settings check
+
+Use an English-language test phone with USB debugging enabled, Android SDK platform-tools on PATH and JDK 21. From `mobile`, run the following in PowerShell with one phone connected.
+
+```powershell
+flutter pub get
+flutter build apk --debug
+adb -d install -r build/app/outputs/flutter-apk/app-debug.apk
+adb -d shell am start -n com.sahaj.mobile/.MainActivity
+adb -d logcat -T 1 -v time 'SahajProbe:I' '*:S'
+```
+
+1. Enable Sahaj accessibility, microphone and notification access. The debug service requires these permissions. **Start text-only test** uses a sample request and captures no audio. No gateway or API key is needed.
+2. Choose **Start text-only test**, then long-press and release **Hold, then release to submit**. Choose **Open Display Settings** and open **Display size & text**.
+3. Check that the cyan outline surrounds **Font size** and leaves the control touchable. With Auto-rotate enabled, turn the phone to landscape and back. Check alignment once the control is fully visible in each orientation.
+4. Increase Font size one step yourself, check completion and restore the original value. In a separate session, changing only Display size should leave the goal pending. Restore that value too. End each session with notification **Stop**.
+
+## Shared screen observation
+
+In debug builds, `SettingsProbe` runs a local comparison on eligible Font size scans. The existing Settings code owns navigation checks, highlights, audio and completion. The shared observer only reports diagnostic differences and counts. No shared snapshot is sent to the gateway.
+
+The Android adapter checks window ownership and restricted fields before reading semantic evidence. A bounded scan skips safe hidden subtrees and produces an immutable snapshot of classified roles, relationships, state and geometry. It retains no raw screen strings or Android nodes. The Settings adapter resolves a unique range or associated container. Clipping, occlusion, ambiguous evidence and stale observations prevent a shared target. Matching independent scans must span at least 200 ms. Losing eligibility invalidates the evidence.
+
+An unknown window immediately clears the highlight and allows one second for recovery. A confirmed orientation change allows up to five seconds from the start of that transition, including time already spent recovering. Repeated callbacks cannot renew the budget. A fresh eligible scan and alignment check are required to verify the target again. Active System UI pauses the test. Persistent obstruction can end it. Stop is terminal.
+
+## M1 verification
+
+On a Pixel 8 Pro running Android 17, the text-only checks covered Font size completion, wrong-control protection, interruption, Stop and correct outline placement in portrait and landscape. Across 449 observations, the observer recorded 322 target matches and 11 transitional differences. Samples also include settling and scans without a shared target. These counts do not measure accuracy across apps. See `shadow samples` for interval summaries and `shadow diff` for classified disagreements.
+
+The verified build passed 156 Kotlin tests including the optional private replay, 47 backend tests and 6 Flutter tests. Flutter analysis and Ruff passed. Android lint still reports 14 pre-existing errors and 13 warnings. No new findings appeared against the pre-M1 baseline. See [regression checks](#regression-checks) for the public test procedure.
+
 ## Settings feasibility test
 
 From this directory, use Flutter 3.35.3 and build a debug APK.
@@ -12,29 +43,26 @@ flutter build apk --debug
 For a USB retest with only the test phone connected, use two PowerShell terminals. In the first, from this directory, run the following.
 
 ```powershell
-$adb = 'D:\Tools\Android\Sdk\platform-tools\adb.exe'
-& $adb devices -l
-flutter run -d (& $adb get-serialno)
+flutter run -d (adb -d get-serialno)
 ```
 
 In the second, start a filtered log before activating the test.
 
 ```powershell
-$adb = 'D:\Tools\Android\Sdk\platform-tools\adb.exe'
-& $adb logcat -T 1 -v time 'SahajProbe:I' '*:S'
+adb -d logcat -T 1 -v time 'SahajProbe:I' '*:S'
 ```
 
 Use English system labels. Confirm accessibility, microphone and notification access after installation. Tap **Start test** and expand the LOW importance notification to confirm **Stop** is available. Close the shade before **Open Display Settings**. If the notification is missing, stop in Sahaj and check app and channel settings. Android's active notification list cannot prove actual visibility.
 
 Open **Display size & text** under **Display & touch**. Confirm the cyan outline surrounds only **Font size** and leaves its controls touchable. Speak for five seconds, increase Font size one step, wait for verification, then restore the original value. Expand the notification and tap **Stop**. Return to Sahaj and check both counters and change detection.
 
-Look for `notification active with Stop`, `inspections=1`, `method=semantic-container` or `method=range`, `fontScale baseline=`, `overlay attached`, `target verified`, `AudioRecord first frames`, `font size change detected` and a final `session stop` summary. Frame counts indicate successful mono reads and do not establish speech quality. No audio is saved.
+Look for `notification active with Stop`, `method=semantic-container` or `method=range`, `fontScale baseline established`, `overlay attached`, `target verified`, `AudioRecord first frames`, `font size change detected` and a final `session stop` summary. Frame counts indicate successful mono reads and do not establish speech quality. No audio is saved.
 
-A compact accessibility tree can expose the title and both buttons without their slider frame. If a complete scan finds this pattern on the verified Font page, Sahaj temporarily requests layout nodes and checks a fresh tree. Look for `structure layouts=false`, then `structure layouts=true` with a slider in both button paths. The target still requires a unique semantic association and live bounds. Leaving the page resets the layout flag.
+A compact accessibility tree can expose the title and both buttons without their slider frame. If a complete scan finds this pattern on the verified Font page, Sahaj temporarily requests layout nodes and checks a fresh tree. Look for `structure layouts=false`, then `structure layouts=true` with classified counts. The target still requires a unique semantic association and live bounds. Leaving the page resets the layout flag.
 
 Android may hide silent notification icons from the status bar. Pull down the unlocked notification shade and expand **Sahaj Settings test** to reach **Stop**. No banner is expected. An active notification record does not confirm that the user can locate the action.
 
-The two-minute session allows five seconds for notification startup and five for launch. After entering Settings, an unknown window clears outputs immediately. Recovery has one second (four 250 ms checks) to verify a supported page again. Repeated unknown events do not renew it. System controls pause the test until Stop or expiry. A confirmed unsupported page or application ends it. Use a fresh test for each safety check.
+The two-minute session allows five seconds for notification startup and five for launch. The [window recovery rules](#shared-screen-observation) apply during navigation. A confirmed unsupported page or application ends the session. Use a fresh test for each safety check.
 
 | Check | Expected result |
 | --- | --- |
@@ -118,7 +146,8 @@ From this directory run the following with the existing Flutter toolchain and JD
 ```powershell
 flutter analyze
 flutter test
-$env:SAHAJ_PIXEL_XML = (Resolve-Path ..\..\sahaj_window.xml).Path
+# Optional, only with an authorized private fixture outside the repository
+# $env:SAHAJ_PIXEL_XML = (Resolve-Path ..\..\sahaj_window.xml).Path
 Push-Location android
 .\gradlew.bat :app:testDebugUnitTest --rerun-tasks
 Pop-Location

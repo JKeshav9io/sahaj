@@ -75,10 +75,10 @@ class ProbeMicrophone : Service() {
             } else {
                 startForeground(1, notification)
             }
-            probeLog("notification requested id=$token")
+            probeLog("notification requested")
             if (!ProbeSession.serviceReady(this, token)) stopSelfResult(startId)
-        } catch (failure: RuntimeException) {
-            probeLog("foreground service failure=${failure.javaClass.simpleName}")
+        } catch (_: RuntimeException) {
+            probeLog("foreground service failure")
             ProbeSession.stop("Android refused to start the microphone service.")
             stopSelfResult(startId)
         }
@@ -127,8 +127,8 @@ class ProbeMicrophone : Service() {
                         samples.fill(0)
                         if (lease.frames == count.toLong()) probeLog("AudioRecord first frames")
                     }
-                } catch (failure: RuntimeException) {
-                    probeLog("AudioRecord read failure=${failure.javaClass.simpleName}")
+                } catch (_: RuntimeException) {
+                    probeLog("AudioRecord read failure")
                 } finally {
                     samples.fill(0)
                     main.post {
@@ -140,8 +140,8 @@ class ProbeMicrophone : Service() {
                     }
                 }
             }
-        } catch (failure: RuntimeException) {
-            probeLog("AudioRecord initialization failure=${failure.javaClass.simpleName}")
+        } catch (_: RuntimeException) {
+            probeLog("AudioRecord initialization failure")
             capture = null
             release(recorder, lease)
             ProbeSession.stop("Unable to capture audio. Check microphone access and other apps.")
