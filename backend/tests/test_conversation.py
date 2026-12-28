@@ -37,6 +37,18 @@ def test_settings_dialogue(initial, text, goal, template):
     assert (task.goal, step) == (goal, template)
 
 
+@pytest.mark.parametrize(
+    "screen",
+    [
+        Screen("chat", frozenset({"attach"}), "verified_chat"),
+        Screen("menu", frozenset({"document"}), "verified_chat"),
+    ],
+)
+def test_unadmitted_whatsapp_facts_cannot_enable_settings_planner(screen):
+    assert plan(FONT, screen, None) == (FONT, "wait")
+    assert plan(FONT, screen, "increase font size") == (FONT, "wait")
+
+
 def test_repeat_rechecks_projection_and_language_preference_is_sticky():
     task, _ = plan(FONT, HOME, "in Hindi")
     assert task.language == "hi"

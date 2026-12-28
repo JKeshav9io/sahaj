@@ -15,6 +15,10 @@ import android.os.SystemClock
 import android.util.Log
 import okhttp3.Call
 import com.sahaj.mobile.assistance.AssistanceReply
+import com.sahaj.mobile.assistance.FontOutcome
+import com.sahaj.mobile.assistance.IntentGuard
+import com.sahaj.mobile.assistance.IntentMismatch
+import com.sahaj.mobile.assistance.OutcomeVerifier
 import com.sahaj.mobile.assistance.AssistanceSession
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,6 +62,9 @@ internal object ProbeSession {
     private var assistanceAttached = false
     private var assistancePaused = false
     private var assistanceBaselineDensity: Int? = null
+    private var guardBaselineDensity: Int? = null
+    private val intentGuard = IntentGuard()
+    val guidanceHandoff get() = intentGuard.handedOff
     private var phrases: JSONObject? = null
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var app: Context
@@ -91,6 +98,10 @@ internal object ProbeSession {
     private var hostedExchange: Call? = null
     private var voiceCounter = 0L
     private var voicePress: SaarasPress? = null
+    private var voiceOwner: VoicePressOwner? = null
+    var overlayMicTest = false
+        private set
+    private var overlayMicLabel = "Hold to test mic"
     private var voiceTimeout: Runnable? = null
     private var transcript: String? = null
     private var guidance: GuidanceState? = null
@@ -123,6 +134,7 @@ internal object ProbeSession {
     fun start(
         activity: Context, textOnly: Boolean = false, token: String? = null, guide: Boolean = false,
         voiceEndpoint: VoiceEndpoint = VoiceEndpoint.USB, v2: Boolean = false,
+        overlayMicTest: Boolean = false,
     ) {
         require(token == null || token.matches(Regex("[A-Za-z0-9]{24,128}"))) {
             if (voiceEndpoint.hosted) "Enter the hosted demo invite." else "Enter the USB test token."
@@ -143,7 +155,10 @@ internal object ProbeSession {
         } else null
         check(life.start(SystemClock.elapsedRealtime()))
         app = activity.applicationContext
+        resetIntentGuard()
         useAssistance = v2
+        this.overlayMicTest = overlayMicTest && debugBuild && v2 && !voiceEndpoint.hosted
+        setOverlayMicLabel("Hold to test mic")
         phrases = captions
         logBudget = 120
         endpoint = voiceEndpoint
@@ -226,9 +241,11 @@ internal object ProbeSession {
         }
     }
 
-    fun visibleActivityLost() {
+    fun visibleActivityLost(activity: Any) {
         textFlow?.cancelHeld()
-        if (voicePress != null) cancelVoicePress("Voice input cancelled when Sahaj lost focus.")
+        if (voiceOwner?.matches(VoiceOrigin.ACTIVITY, activity) == true) {
+            cancelVoicePress("Voice input cancelled when Sahaj lost focus.")
+        }
         assistance?.let {
             if (life.phase == Phase.READY && guidanceReady) {
                 player.retire()
@@ -242,14 +259,32 @@ internal object ProbeSession {
         }
     }
 
-    fun beginVoice(): Map<String, Long> {
+    private fun setOverlayMicLabel(label: String) {
+        overlayMicLabel = label
+        observer?.updateOverlayMicLabel(label)
+    }
+
+    fun currentOverlayMicLabel() = overlayMicLabel
+
+    fun cancelOverlayVoice() {
+        if (voiceOwner?.origin == VoiceOrigin.OVERLAY) cancelVoicePress("Overlay microphone stopped.")
+    }
+
+    private fun overlayAllowed(control: Any): Boolean =
+        overlayMicTest && assistance != null && verified && !goalComplete && !guidanceHandoff &&
+            observer?.ownsOverlayMic(control) == true
+
+    fun beginVoice(origin: VoiceOrigin, control: Any): Map<String, Long> {
         val token = checkNotNull(voiceToken)
-        check(life.phase == Phase.READY && validate() && voicePress == null &&
+        val owner = VoicePressOwner(origin, control)
+        val overlay = origin == VoiceOrigin.OVERLAY
+        check((if (overlay) overlayAllowed(control) else life.phase == Phase.READY) &&
+            validate() && voicePress == null &&
             !assistancePaused && (!guidanceMode || guidanceReady))
         val id = ++voiceCounter
         assistance?.let {
             player.retire()
-            assistanceCaption = null
+            if (!overlay) assistanceCaption = null
             check(sendGuidance("guidance.cancel", it.retire())) { "Restart the guidance test." }
         }
         guidance?.let {
@@ -261,13 +296,19 @@ internal object ProbeSession {
         lateinit var press: SaarasPress
         press = SaarasPress(binding, onReady = {
             handler.post {
-                if (life.current(session) && voicePress === press && validate()) {
+                if (overlay && voiceOwner === owner) observer?.inspect()
+                val live = if (overlay) overlayAllowed(control) else life.phase == Phase.READY
+                if (life.current(session) && voicePress === press && voiceOwner === owner &&
+                    owner.admitsCapture(live) && validate()) {
                     if (microphone?.startCapture(press) == true) {
+                        if (overlay) setOverlayMicLabel("Listening - release to finish")
                         message = "Listening. Release to transcribe."
                         probeLog("voice recording turn=$id")
                     } else if (voicePress === press) {
                         cancelVoicePress("Microphone unavailable. Hold again to retry.")
                     }
+                } else if (voicePress === press && overlay) {
+                    cancelVoicePress("Overlay microphone is no longer available.")
                 }
             }
         }, onFinal = { text ->
@@ -276,7 +317,13 @@ internal object ProbeSession {
                     closeVoicePress()
                     val flow = guidance
                     val shared = assistance
-                    if (shared != null) {
+                    if (overlay) {
+                        // This checkpoint verifies useful speech without changing the task.
+                        val words = text.lowercase().replace(Regex("[^a-z ]"), "").trim()
+                        val matched = words.replace(Regex(" +"), " ") == "increase font size"
+                        setOverlayMicLabel(if (matched) "Test phrase recognized" else "Try the test phrase again")
+                        probeLog("overlay mic final matched=$matched")
+                    } else if (shared != null) {
                         message = "Checking the request."
                         sendGuidance("conversation.turn", shared.request(turn = id), JSONObject()
                             .put("text", text).put("context", "home")
@@ -301,6 +348,8 @@ internal object ProbeSession {
         })
         transcript = null
         voicePress = press
+        voiceOwner = owner
+        if (overlay) setOverlayMicLabel("Connecting - keep holding")
         message = "Connecting to Saaras. Keep holding."
         val deadline = Runnable {
             if (voicePress === press) {
@@ -315,15 +364,18 @@ internal object ProbeSession {
             "turn_id" to id, "stream_id" to id)
     }
 
-    fun finishVoice(session: Long, binding: VoicePress, cancelled: Boolean) {
+    fun finishVoice(session: Long, binding: VoicePress, cancelled: Boolean, origin: VoiceOrigin, control: Any) {
         val press = voicePress ?: return
-        if (!life.current(session) || press.binding != binding || !validate()) return
-        if (cancelled) {
+        val owner = voiceOwner ?: return
+        if (!life.current(session) || press.binding != binding || !owner.matches(origin, control) || !validate()) return
+        owner.release()
+        if (cancelled || (origin == VoiceOrigin.OVERLAY && !overlayAllowed(control))) {
             cancelVoicePress("Voice input cancelled.")
             return
         }
         microphone?.stopCapture()
         if (press.release()) {
+            if (origin == VoiceOrigin.OVERLAY) setOverlayMicLabel("Checking test phrase")
             message = "Waiting for the final transcript."
             probeLog("voice released turn=${binding.turnId}")
         } else {
@@ -332,6 +384,7 @@ internal object ProbeSession {
     }
 
     private fun cancelVoicePress(reason: String) {
+        if (voiceOwner?.origin == VoiceOrigin.OVERLAY) setOverlayMicLabel("Mic stopped - hold to test")
         closeVoicePress()
         microphone?.stopCapture()
         transcript = null
@@ -346,6 +399,7 @@ internal object ProbeSession {
             probeLog("voice stream closed turn=${it.binding.turnId}")
         }
         voicePress = null
+        voiceOwner = null
     }
 
     fun beginSample(): Map<String, Long> {
@@ -488,6 +542,7 @@ internal object ProbeSession {
                                     message = caption
                                     if (step.template == "open_settings" && life.phase == Phase.READY) {
                                         life.beginGoal()
+                                        resetIntentGuard()
                                         assistanceBaselineDensity = null
                                     }
                                     acceptAssistance()
@@ -531,7 +586,10 @@ internal object ProbeSession {
         when (reply.type) {
             "intent.result" -> {
                 if (life.phase != Phase.READY || !flow.acceptIntent(reply.binding, checkNotNull(reply.decision))) return
-                if (flow.goalAccepted) life.beginGoal()
+                if (flow.goalAccepted) {
+                    life.beginGoal()
+                    resetIntentGuard()
+                }
                 probeLog("105B intent accepted turn=${reply.binding.turn} decision=${reply.decision}")
                 message = when (reply.decision) {
                     "INCREASE_FONT_SIZE" -> "Tap Open Display Settings."
@@ -579,6 +637,32 @@ internal object ProbeSession {
         if (active) sendGuidance("guidance.cancel", retired)
     }
 
+    private fun resetIntentGuard() {
+        intentGuard.reset()
+        guardBaselineDensity = null
+    }
+
+    private fun verifyIntent(scale: Float, density: Int, visible: Boolean): Boolean {
+        if (guidanceHandoff) return false
+        if (!visible) return true
+        val baselineDensity = guardBaselineDensity ?: density.also { guardBaselineDensity = it }
+        val outcome = OutcomeVerifier.fontScale(life.fontScaleBaseline, scale)
+        val mismatch = when {
+            outcome == FontOutcome.DECREASED -> IntentMismatch.FONT_DECREASE
+            outcome == FontOutcome.UNCHANGED && density != baselineDensity -> IntentMismatch.DISPLAY_SIZE
+            else -> null
+        }
+        if (intentGuard.observe(mismatch, if (mismatch == IntentMismatch.FONT_DECREASE) scale else density)) {
+            return true
+        }
+        player.retire()
+        observer?.clearHighlight()
+        invalidateGuidanceScreen()
+        message = "Check Font size yourself, or tap Stop assistance."
+        probeLog("font goal handoff reason=RECOVERY_LIMIT")
+        return false
+    }
+
     private fun observeAssistanceTarget(window: Int, scale: Float, density: Int, visible: Boolean): Boolean {
         val flow = assistance ?: return false
         if (goalComplete || !scale.isFinite() || scale <= 0f || flow.goal != "font" ||
@@ -592,6 +676,7 @@ internal object ProbeSession {
                 .put("candidates", JSONArray()).put("fact", "increased"))
             return false
         }
+        if (!verifyIntent(scale, density, visible)) return false
         val previous = assistanceEvidence
         if (visible && assistanceBaselineDensity == null) assistanceBaselineDensity = density
         val evidence = FontSizeEvidence(window, baseline, scale, density, visible)
@@ -603,7 +688,7 @@ internal object ProbeSession {
             assistanceAttached = false
             val fact = when {
                 !visible -> "unavailable"
-                scale < baseline -> "decreased"
+                OutcomeVerifier.fontScale(baseline, scale) == FontOutcome.DECREASED -> "decreased"
                 assistanceBaselineDensity != null && assistanceBaselineDensity != density -> "display_changed"
                 else -> "none"
             }
@@ -616,7 +701,7 @@ internal object ProbeSession {
     }
 
     fun observeGuidanceTarget(window: Int, scale: Float, density: Int, visible: Boolean): Boolean {
-        if (goalComplete) return false
+        if (goalComplete || guidanceHandoff) return false
         if (assistance != null) return observeAssistanceTarget(window, scale, density, visible)
         val flow = guidance ?: return false
         if (!flow.goalAccepted || !observeVerifiedFontScale(generation, scale, density)) return false
@@ -630,6 +715,7 @@ internal object ProbeSession {
             completeFontGoal()
             return false
         }
+        if (!verifyIntent(scale, density, visible)) return false
         val evidence = FontSizeEvidence(window, baseline, scale, density, visible)
         if (flow.observe(evidence)) {
             cancelGuidanceWork(flow)
@@ -770,6 +856,7 @@ internal object ProbeSession {
         guidanceRequest = null
         assistance?.let { flow -> guidanceSocket?.send("session.stop", flow.retire()) }
         assistance = null
+        overlayMicTest = false
         assistanceEvidence = null
         assistanceCaption = null
         assistanceAttached = false
@@ -807,8 +894,16 @@ internal object ProbeSession {
     fun hasMicrophone(app: Context): Boolean =
         app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    fun allowsCapture(voice: SaarasPress?): Boolean =
-        mode.allowsCapture(voice != null, life.phase) && (voice == null || voicePress === voice)
+    fun allowsCapture(voice: SaarasPress?): Boolean {
+        if (voice == null) return mode.allowsCapture(false, life.phase)
+        if (voicePress !== voice) return false
+        val owner = voiceOwner ?: return false
+        val live = when (owner.origin) {
+            VoiceOrigin.ACTIVITY -> mode.allowsCapture(true, life.phase)
+            VoiceOrigin.OVERLAY -> overlayMicTest && verified && !goalComplete && !guidanceHandoff
+        }
+        return owner.admitsCapture(live)
+    }
 
     fun isUnlocked(app: Context): Boolean =
         app.getSystemService(PowerManager::class.java).isInteractive &&

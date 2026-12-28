@@ -39,6 +39,7 @@ class SettingsProbe : AccessibilityService() {
     private var outline: View? = null
     private var verifiedEvidence: Target? = null
     private var actions: View? = null
+    private var overlayMicButton: Button? = null
     private var actionsId = -1
     private var actionsRegion: Rect? = null
     private var actionsContent: Pair<Boolean, String>? = null
@@ -656,7 +657,9 @@ class SettingsProbe : AccessibilityService() {
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         val completed = ProbeSession.goalComplete
         val language = ProbeSession.completionLanguage
-        val key = completed to language
+        val handoff = ProbeSession.guidanceHandoff
+        val showMic = ProbeSession.overlayMicTest && !completed && !handoff && target != null
+        val key = completed to "$language:$handoff:$showMic"
         val localized = language != "en"
         val panel = (if (actionsContent == key) actions else null) ?: LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -687,7 +690,16 @@ class SettingsProbe : AccessibilityService() {
                 })
                 button(if (localized) "हो गया" else "Done", SettingsAction.DONE)
                 button(if (localized) "और मदद चाहिए" else "Need more help", SettingsAction.MORE_HELP)
-            } else button(if (localized) "सहायता बंद करें" else "Stop assistance", SettingsAction.STOP)
+            } else {
+                if (handoff) addView(TextView(this@SettingsProbe).apply {
+                    text = if (localized) "फ़ॉन्ट आकार ख़ुद जाँचें।" else "Check Font size yourself."
+                    setTextColor(Color.WHITE)
+                    textSize = 16f
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                })
+                if (showMic) addView(buildOverlayMic(token), LinearLayout.LayoutParams(-1, -2))
+                button(if (localized) "सहायता बंद करें" else "Stop assistance", SettingsAction.STOP)
+            }
         }
         val width = minOf(content.width() - dp(16), dp(if (completed) 236 else 168))
         if (width < dp(48)) {
@@ -732,6 +744,7 @@ class SettingsProbe : AccessibilityService() {
             else {
                 clearActions()
                 actions = panel
+                overlayMicButton = (panel as? LinearLayout)?.findViewWithTag("m5_overlay_mic")
                 actionsContent = key
                 panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(view: View) {
@@ -747,6 +760,8 @@ class SettingsProbe : AccessibilityService() {
 
                     override fun onViewDetachedFromWindow(view: View) {
                         if (actions === view) {
+                            ProbeSession.cancelOverlayVoice()
+                            overlayMicButton = null
                             actions = null
                             actionsId = -1
                             actionsRegion = null
@@ -763,8 +778,56 @@ class SettingsProbe : AccessibilityService() {
         }
     }
 
+    fun ownsOverlayMic(control: Any): Boolean =
+        control === overlayMicButton && overlayMicButton?.isAttachedToWindow == true &&
+            outline?.isLaidOut == true && verifiedEvidence?.let { activeObserver.isCurrent(it.snapshot) } == true
+
+    fun updateOverlayMicLabel(label: String) {
+        overlayMicButton?.text = label
+    }
+
+    private fun buildOverlayMic(token: Long): Button = Button(this).apply {
+        tag = "m5_overlay_mic"
+        text = ProbeSession.currentOverlayMicLabel()
+        isAllCaps = false
+        minHeight = (48 * resources.displayMetrics.density).toInt()
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        var binding: VoicePress? = null
+        setOnTouchListener { view, event ->
+            fun finish(cancelled: Boolean) {
+                binding?.let { ProbeSession.finishVoice(token, it, cancelled, VoiceOrigin.OVERLAY, view) }
+                binding = null
+            }
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    inspect()
+                    if (ownsOverlayMic(view)) {
+                        try {
+                            val started = ProbeSession.beginVoice(VoiceOrigin.OVERLAY, view)
+                            binding = VoicePress(started.getValue("epoch"), started.getValue("turn_id"),
+                                started.getValue("stream_id"))
+                        } catch (_: RuntimeException) {
+                            updateOverlayMicLabel("Mic unavailable - hold to retry")
+                        }
+                    }
+                }
+                android.view.MotionEvent.ACTION_MOVE -> if (event.x < 0 || event.y < 0 ||
+                    event.x >= view.width || event.y >= view.height) finish(true)
+                android.view.MotionEvent.ACTION_UP -> {
+                    inspect()
+                    finish(false)
+                    view.performClick()
+                }
+                android.view.MotionEvent.ACTION_CANCEL, android.view.MotionEvent.ACTION_POINTER_DOWN -> finish(true)
+            }
+            true
+        }
+    }
+
     fun clearActions() {
         val panel = actions ?: return
+        ProbeSession.cancelOverlayVoice()
+        overlayMicButton = null
         actions = null
         actionsId = -1
         actionsRegion = null
@@ -779,6 +842,7 @@ class SettingsProbe : AccessibilityService() {
     fun clearHighlight(reason: String = "SESSION_INVALIDATED") {
         val view = outline
         verifiedEvidence = null
+        ProbeSession.cancelOverlayVoice()
         outline = null
         caption = null
         overlayBounds = null

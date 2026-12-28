@@ -11,14 +11,14 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     override fun onPause() {
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) ProbeSession.visibleActivityLost()
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) ProbeSession.visibleActivityLost(this)
         super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            ProbeSession.visibleActivityLost()
+            ProbeSession.visibleActivityLost(this)
         }
     }
 
@@ -67,6 +67,7 @@ class MainActivity : FlutterActivity() {
                                 ProbeSession.start(
                                     this, textOnly = call.method == "startText", token = token, guide = guide,
                                     voiceEndpoint = endpoint, v2 = guide && call.argument<Boolean>("v2") == true,
+                                    overlayMicTest = intent.getBooleanExtra("sahaj_debug_overlay_mic", false),
                                 )
                                 try {
                                     startForegroundService(ProbeMicrophone.startIntent(this, ProbeSession.generation))
@@ -83,7 +84,7 @@ class MainActivity : FlutterActivity() {
                         }
                         "voiceBegin" -> {
                             check(hasWindowFocus()) { "Hold the button inside Sahaj." }
-                            result.success(ProbeSession.beginVoice())
+                            result.success(ProbeSession.beginVoice(VoiceOrigin.ACTIVITY, this))
                         }
                         "sampleEnd", "sampleCancel", "voiceEnd", "voiceCancel" -> {
                             val args = checkNotNull(call.arguments as? Map<*, *>)
@@ -95,7 +96,7 @@ class MainActivity : FlutterActivity() {
                             val press = VoicePress(id("epoch"), id("turn_id"), id("stream_id"))
                             val cancelled = call.method.endsWith("Cancel") || !hasWindowFocus()
                             if (call.method.startsWith("voice")) {
-                                ProbeSession.finishVoice(id("session"), press, cancelled)
+                                ProbeSession.finishVoice(id("session"), press, cancelled, VoiceOrigin.ACTIVITY, this)
                             } else {
                                 ProbeSession.finishSample(id("session"), press, cancelled)
                             }

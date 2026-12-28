@@ -1,5 +1,8 @@
 package com.sahaj.mobile
 
+import com.sahaj.mobile.assistance.FontOutcome
+import com.sahaj.mobile.assistance.OutcomeVerifier
+
 internal enum class Phase {
     IDLE, STARTING, READY, LAUNCHING, NAVIGATING, VERIFIED_TARGET, RECOVERING, PAUSED_FOR_SYSTEM_UI, STOPPING
 }
@@ -184,8 +187,8 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     }
 
     fun completeGoal(token: Long, scale: Float): Boolean {
-        val baseline = fontScaleBaseline ?: return false
-        if (goalComplete || !acceptsTarget(token) || !scale.isFinite() || scale <= baseline + 0.0001f) {
+        if (goalComplete || OutcomeVerifier.fontScale(fontScaleBaseline, scale, acceptsTarget(token)) !=
+            FontOutcome.INCREASED) {
             return false
         }
         goalComplete = true

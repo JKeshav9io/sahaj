@@ -1,5 +1,8 @@
 package com.sahaj.mobile
 
+import com.sahaj.mobile.assistance.FontOutcome
+import com.sahaj.mobile.assistance.OutcomeVerifier
+
 import java.nio.ByteBuffer
 
 internal const val VOICE_VERSION = 1
@@ -60,12 +63,13 @@ internal class FontSizeProgressCheck {
         private set
 
     fun observe(baseline: Float, scale: Float, densityDpi: Int): FontSizeProgress {
-        if (!baseline.isFinite() || !scale.isFinite() || baseline <= 0 || scale <= 0) return progress
+        val outcome = OutcomeVerifier.fontScale(baseline, scale)
+        if (outcome == FontOutcome.UNAVAILABLE) return progress
         val densityChanged = previousDensity?.let { it != densityDpi } == true
         previousDensity = densityDpi
         progress = when {
-            progress == FontSizeProgress.COMPLETE || scale > baseline + 0.0001f -> FontSizeProgress.COMPLETE
-            scale < baseline - 0.0001f -> FontSizeProgress.FONT_SIZE_DECREASED
+            progress == FontSizeProgress.COMPLETE || outcome == FontOutcome.INCREASED -> FontSizeProgress.COMPLETE
+            outcome == FontOutcome.DECREASED -> FontSizeProgress.FONT_SIZE_DECREASED
             densityChanged -> FontSizeProgress.DISPLAY_SIZE_CHANGED
             progress == FontSizeProgress.DISPLAY_SIZE_CHANGED -> progress
             else -> FontSizeProgress.INCREASE
