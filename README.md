@@ -6,7 +6,7 @@ Sahaj is a multilingual voice assistant being designed for older adults and peop
 
 **Sahaj currently guides users through increasing Font size in Android Settings.** Voice guidance passed on a Pixel 8 Pro running Android 17 over USB and hosted TLS/WSS on cellular. The [local text-only test](mobile/README.md#text-only-settings-check) also works without a gateway or provider key.
 
-In the debug APK, hold to talk and ask for larger text. Saaras transcribes the request and Sarvam 105B classifies the intent and proposes a step. Kotlin validates the proposal against the live Font size control and highlights it. Bulbul speaks the approved instruction after Kotlin accepts it. You adjust the control yourself, and Kotlin verifies that the font scale increased. The [USB setup and Pixel results](mobile/README.md#usb-voice-to-voice-settings-test) cover the tested path.
+In the debug APK, hold to talk and ask for larger text. Saaras transcribes the request. The default v1 path uses Sarvam 105B for intent and guidance. The opt-in Assistance v2 path supports Settings clarification, corrections, Why, Repeat and language preferences through a rule-based planner. Kotlin validates the live Font size control and highlights it. Bulbul speaks accepted guidance, and Kotlin verifies the font-scale increase after you adjust it. A verified goal retires, and the Settings panel offers Done or a return to Sahaj for another request. Notification Stop remains available. See the [USB setup and Pixel results](mobile/README.md#usb-voice-to-voice-settings-test).
 
 ## Why screen context matters
 

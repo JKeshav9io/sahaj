@@ -51,14 +51,19 @@ def denied(client, path, headers=None, status=401):
     assert rejected.value.status_code == status
 
 
-def test_hosted_admission_and_disconnect_clean_up_both_routes():
+@pytest.mark.parametrize("version", [1, 2])
+def test_hosted_admission_and_disconnect_clean_up_both_routes(version):
     calls = []
     guidance_started, guidance_cancelled = Event(), Event()
     press_started, press_cancelled = Event(), Event()
 
-    async def guidance(client, admit):
-        await client.recv()
+    async def guidance(client, admit, v2=False):
+        assert v2 == (version == 2)
+        first = await client.recv()
         assert admit()
+        if first == "fresh":
+            await client.close()
+            return
         calls.append("guidance")
         guidance_started.set()
         try:
@@ -89,9 +94,11 @@ def test_hosted_admission_and_disconnect_clean_up_both_routes():
         denied(client, PTT, auth(owner))
         assert calls == []
 
-        with client.websocket_connect("/guidance", headers=auth(owner)) as guide:
+        active_route = "/guidance/v2" if version == 2 else "/guidance"
+        with client.websocket_connect(active_route, headers=auth(owner)) as guide:
             denied(client, PTT, auth(other))
-            denied(client, "/guidance", auth(other), status=409)
+            other_route = "/guidance" if version == 2 else "/guidance/v2"
+            denied(client, other_route, auth(other), status=409)
             assert calls == []
             guide.send_text("begin")
             assert guidance_started.wait(2)
@@ -105,8 +112,9 @@ def test_hosted_admission_and_disconnect_clean_up_both_routes():
         for route in ("/guidance", PTT):
             denied(client, route, auth(owner))
         fresh = issue(client)
-        with client.websocket_connect("/guidance", headers=auth(fresh)):
-            pass
+        with client.websocket_connect(active_route, headers=auth(fresh)) as guide:
+            guide.send_text("fresh")
+            assert guide.receive()["type"] == "websocket.close"
         assert calls == ["guidance", "saaras"]
 
 

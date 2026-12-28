@@ -66,7 +66,7 @@ class MainActivity : FlutterActivity() {
                                 } else null
                                 ProbeSession.start(
                                     this, textOnly = call.method == "startText", token = token, guide = guide,
-                                    voiceEndpoint = endpoint,
+                                    voiceEndpoint = endpoint, v2 = guide && call.argument<Boolean>("v2") == true,
                                 )
                                 try {
                                     startForegroundService(ProbeMicrophone.startIntent(this, ProbeSession.generation))
@@ -99,6 +99,11 @@ class MainActivity : FlutterActivity() {
                             } else {
                                 ProbeSession.finishSample(id("session"), press, cancelled)
                             }
+                            result.success(null)
+                        }
+                        "toggleAssistancePause" -> {
+                            check(hasWindowFocus())
+                            ProbeSession.toggleAssistancePause()
                             result.success(null)
                         }
                         "openDisplay" -> {

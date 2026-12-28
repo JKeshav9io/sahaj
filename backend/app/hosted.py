@@ -136,6 +136,7 @@ def create_app(sessions: DemoSessions, guidance, saaras) -> FastAPI:
         body = {"token": token} if token else {"error": "denied"}
         return JSONResponse(body, status, NO_STORE)
 
+    @app.websocket("/guidance/v2")
     @app.websocket("/guidance")
     async def guide(socket: WebSocket):
         item = sessions.lookup(bearer(socket.headers))
@@ -165,7 +166,10 @@ def create_app(sessions: DemoSessions, guidance, saaras) -> FastAPI:
 
         try:
             async with asyncio.timeout(max(0, item.deadline - time.monotonic())):
-                await transport.run(lambda: guidance(transport, admit=admit), closing=revoke)
+                options = {"v2": True} if socket.url.path == "/guidance/v2" else {}
+                await transport.run(
+                    lambda: guidance(transport, admit=admit, **options), closing=revoke
+                )
         except TimeoutError:
             pass
         finally:

@@ -8,9 +8,11 @@ from time import monotonic
 
 from websockets.exceptions import ConnectionClosed
 
+from app.orchestration.assistance_session import PHRASES, AssistanceSession
 from app.providers.sarvam.bulbul import STALL_SECONDS, START_SECONDS, TOTAL_SECONDS, SpeechStream
 from app.providers.sarvam.chat import DEADLINE_SECONDS, ProviderError
 from app.reasoning.settings_guidance import Complete, classify_intent, propose_guidance
+from app.schemas.assistance import Proposal, parse
 from app.schemas.settings_guidance import (
     FONT_SIZE_INSTRUCTION,
     OUTPUT_CHUNK_BYTES,
@@ -40,12 +42,14 @@ async def run_guidance(
     log: Callable[[str], None] = print,
     *,
     synthesize: SpeechStream | None = None,
+    assistance: AssistanceSession | None = None,
+    speak_assistance=None,
 ) -> None:
     """One authenticated socket, one active request, no retained transcript."""
     job: asyncio.Task | None = None
     current: Binding | None = None
     supported_goal: tuple[int, int, int] | None = None
-    proposal: tuple[Binding, str] | None = None
+    proposal: tuple[Binding, str | Proposal] | None = None
     output: Output | None = None
     stream_id = 0
     writer = asyncio.Lock()
@@ -92,9 +96,9 @@ async def run_guidance(
         except ConnectionClosed:
             return
 
-    async def play(stream: Output, text: str) -> None:
+    async def play(stream: Output, text: str, language: str | None = None) -> None:
         nonlocal output
-        assert synthesize is not None
+        assert synthesize is not None or (language and speak_assistance is not None)
         binding, identifier = stream.binding, stream.stream_id
         started = monotonic()
         announced = False
@@ -102,7 +106,12 @@ async def run_guidance(
         short = False
         log("Bulbul stream started")
         try:
-            async with asyncio.timeout(TOTAL_SECONDS), aclosing(synthesize(text)) as pcm:
+            if language and speak_assistance is not None:
+                audio = speak_assistance(text, language)
+            else:
+                assert synthesize is not None
+                audio = synthesize(text)
+            async with asyncio.timeout(TOTAL_SECONDS), aclosing(audio) as pcm:
                 chunk = await asyncio.wait_for(anext(pcm, b""), START_SECONDS)
                 if not chunk:
                     raise ProviderError("empty_pcm")
@@ -165,7 +174,7 @@ async def run_guidance(
 
     try:
         async for raw in client:
-            request = Request.parse(raw)
+            request = parse(raw) if assistance is not None else Request.parse(raw)
             binding = request.binding
             if current is not None and binding.session_id != current.session_id:
                 raise ProtocolError("wrong_guidance_session")
@@ -191,10 +200,19 @@ async def run_guidance(
                     _, text = proposal
                     proposal = None
                     log(f"105B {request.kind}")
-                    if request.kind == "guidance.accepted" and synthesize is not None:
+                    speak = request.kind == "guidance.accepted"
+                    language = None
+                    if speak and isinstance(text, Proposal):
+                        assert assistance is not None
+                        assistance.commit(text)
+                        speak = request.evidence["speak"] and text.template != "wait"
+                        language = text.language
+                        text = PHRASES[text.template][language]
+                    if speak and (synthesize is not None or speak_assistance is not None):
+                        assert isinstance(text, str)
                         stream_id += 1
                         output = Output(binding, stream_id)
-                        job = asyncio.create_task(play(output, text))
+                        job = asyncio.create_task(play(output, text, language))
                 continue
             if current is not None and (
                 binding.generation <= current.generation
@@ -202,12 +220,23 @@ async def run_guidance(
                 or any(new < old for new, old in zip(binding.goal, current.goal, strict=True))
             ):
                 continue
+            if assistance is not None and not assistance.admits(request):
+                continue
             current = binding  # Retire results before attempting cancellation.
             proposal = None
             output = None
             if supported_goal != binding.goal or request.kind == "intent.request":
                 supported_goal = None
             await cancel_work()
+            if assistance is not None:
+                if request.kind == "session.stop":
+                    await client.close(1000, "stopped")
+                    break
+                decision = assistance.propose(request)
+                if decision is not None:
+                    proposal = binding, decision
+                    await send(binding, binding.reply("guidance.proposed", **vars(decision)))
+                continue
             if request.kind == "guidance.cancel":
                 continue
             if request.kind == "guidance.request" and supported_goal != binding.goal:

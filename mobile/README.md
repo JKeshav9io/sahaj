@@ -109,6 +109,12 @@ In a second terminal, run \`adb reverse tcp:8765 tcp:8765\` using the Android SD
 
 To run separate live provider checks from `backend`, use `.\.venv\Scripts\python.exe -m scripts.benchmark_105b` and `.\.venv\Scripts\python.exe -m app.providers.sarvam.bulbul` with the local Sarvam key configured.
 
+### Assistance v2 Settings check
+
+Enable **Assistance v2** before starting the debug guidance session. Ask “Make it bigger,” then clarify “Just the letters.” Try Why, Repeat or a language preference in the Sahaj panel before opening Display Settings. v1 remains the default when the switch is off.
+
+On the Font size screen, **Stop assistance** ends guidance. After a verified increase, **Done** ends the session and **Need more help** returns to Sahaj for an explicit new request. Restoring the original size does not reopen the completed goal. A brief notification shade interruption clears the outline and allows pending guidance to recover from fresh Settings evidence. Notification Stop remains available. These checks cover the Settings workflow.
+
 ## Day 2 Pixel results
 
 **Day 2 USB voice-to-voice Settings workflow verified on Pixel 8 Pro, Android 17.** See the [hosted result](#hosted-settings-debug-build) for the separate cellular run.

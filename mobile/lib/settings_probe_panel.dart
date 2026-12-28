@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -22,6 +24,7 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
   Future<Map<String, Object?>?>? _heldSample;
   bool _heldVoice = false;
   bool _hosted = false;
+  bool _v2 = false;
   final _voiceToken = TextEditingController();
 
   @override
@@ -87,6 +90,7 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
     unawaited(
       _run(method, {
         'token': token,
+        'v2': _v2,
         if (method == 'startHostedGuidance') 'origin': _hostedOrigin,
       }),
     );
@@ -205,6 +209,13 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
                       _hosted = value;
                     }),
             ),
+          if (kDebugMode)
+            SwitchListTile(
+              title: const Text('Assistance v2'),
+              subtitle: const Text('Use synthetic requests only'),
+              value: _v2,
+              onChanged: _busy ? null : (value) => setState(() => _v2 = value),
+            ),
           TextField(
             controller: _voiceToken,
             obscureText: true,
@@ -269,6 +280,13 @@ class _SettingsProbePanelState extends State<SettingsProbePanel>
               ),
             ),
           ],
+          if (status['assistancePauseAvailable'] == true)
+            OutlinedButton(
+              onPressed: _busy ? null : () => _run('toggleAssistancePause'),
+              child: Text(
+                status['assistancePaused'] == true ? 'Resume' : 'Pause',
+              ),
+            ),
           if (status['voiceMode'] != true || status['guidanceMode'] == true)
             FilledButton(
               onPressed: !_busy && status['ready'] == true

@@ -14,6 +14,7 @@ import org.json.JSONObject
 internal class VoiceEndpoint private constructor(private val origin: String, val hosted: Boolean) {
     val client get() = if (hosted) hostedClient else usbClient
     val guidanceUrl get() = "$origin/guidance"
+    val assistanceUrl get() = "$guidanceUrl/v2"
     val pressUrl get() = "$origin/ptt?language=auto"
 
     fun exchange(invite: String, completed: (String?, String?) -> Unit): Call {

@@ -99,13 +99,32 @@ class GuidancePlayerTest {
         assertEquals(true, next.released.poll(1, TimeUnit.SECONDS))
     }
 
+    @Test fun sinkCreationFailureIsDiagnosedWithoutExceptionText() {
+        val logs = LinkedBlockingQueue<String>()
+        val player = GuidancePlayer(
+            { throw IllegalArgumentException("test-only sensitive detail") },
+            { logs.add(it) },
+        )
+        arm(player)
+        player.start(source, binding, 1)
+        player.binary(source, short)
+        player.end(source, binding, 1, 1, 4)
+        assertEquals(1L, cancels.poll(1, TimeUnit.SECONDS))
+        assertTrue(logs.any { "stage=sink_create reason=invalid_argument" in it })
+        assertTrue(logs.none { "sensitive detail" in it || "playback flushed" in it })
+        assertTrue(acks.isEmpty())
+    }
+
     @Test fun aSequenceGapCancelsCurrentOutputAndLateFramesDoNotReviveIt() {
-        val player = GuidancePlayer({ error("Invalid audio must never open the device") })
+        val logs = LinkedBlockingQueue<String>()
+        val player = GuidancePlayer({ error("Invalid audio must never open the device") }, { logs.add(it) })
         val outOfOrder = ByteBuffer.wrap(short.copyOf()).putInt(6, 1).array()
         arm(player)
         player.start(source, binding, 1)
         player.binary(source, outOfOrder)
         assertEquals(1L, cancels.poll(1, TimeUnit.SECONDS))
+        assertTrue(logs.any { "stage=ingress reason=sequence" in it })
+        assertTrue(logs.none { "stage=sink_create" in it })
         player.binary(source, short)
         assertTrue(acks.isEmpty())
     }

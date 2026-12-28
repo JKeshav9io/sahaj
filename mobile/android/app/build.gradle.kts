@@ -31,6 +31,8 @@ android {
     }
 
     sourceSets.getByName("test").resources.srcDir("../../../contracts")
+    // The gateway synthesizes exactly the reviewed captions displayed by the debug client.
+    sourceSets.getByName("debug").assets.srcDir("../../../backend/app/reasoning/phrases")
 
     buildTypes {
         release {

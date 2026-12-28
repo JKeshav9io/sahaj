@@ -242,6 +242,32 @@ class ScreenObserverTest {
         assertEquals(Reason.SETTLING, resolve(snapshot(tree)).reason)
     }
 
+    @Test fun coalescedInvalidationRevokesFreshnessWithoutLosingStability() {
+        val tree = root(node(slider, range))
+        val old = checkNotNull(settled(tree).target)
+        observer.invalidate(keepStability = true)
+        assertEquals(Reason.STALE, resolve(old.snapshot).reason)
+        now += 250
+        val fresh = snapshot(tree)
+        assertEquals(Reason.RESOLVED, resolve(fresh).reason)
+        assertEquals(old.snapshot.geometryRevision, fresh.geometryRevision)
+
+        observer.invalidate(keepStability = true)
+        now += 50
+        assertEquals(Reason.SETTLING, resolve(snapshot(tree, window.copy(fontScale = 1.2f))).reason)
+    }
+
+    @Test fun interruptedPostCheckCanRetryWithoutResetButSafetyLossRequiresSettling() {
+        val tree = root(node(slider, range))
+        val old = checkNotNull(settled(tree).target)
+        now += 50
+        assertEquals(Reason.STALE, observer.observe(window, tree) { false }.rejection)
+        assertEquals(Reason.STALE, resolve(old.snapshot).reason)
+        assertEquals(Reason.RESOLVED, resolve(snapshot(tree)).reason)
+        observer.invalidate()
+        assertEquals(Reason.SETTLING, resolve(snapshot(tree)).reason)
+    }
+
     @Test fun transientEligibilityAndStopCannotBeBridgedByATimer() {
         val tree = root(node(slider, range))
         val first = snapshot(tree)

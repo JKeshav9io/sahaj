@@ -1,5 +1,7 @@
 package com.sahaj.mobile
 
+import com.sahaj.mobile.assistance.AssistanceContract
+import com.sahaj.mobile.assistance.AssistanceReply
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -22,14 +24,29 @@ internal class GuidanceConnection(
     opened: () -> Unit,
     received: (GuidanceReply) -> Unit,
     failed: () -> Unit,
+    private val assistance: ((AssistanceReply) -> Unit)? = null,
+    private val ended: ((String) -> Unit)? = null,
 ) {
     private val socket = endpoint.client.newWebSocket(
-        Request.Builder().url(endpoint.guidanceUrl)
+        Request.Builder().url(if (assistance == null) endpoint.guidanceUrl else endpoint.assistanceUrl)
             .header("Authorization", "Bearer $token").build(),
         object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = opened()
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (assistance != null) {
+                    val reply = AssistanceContract.decode(text)
+                    if (reply is AssistanceReply.Audio) {
+                        val message = parseObject(text)
+                        if (message != null && audio(message, reply.binding, player, source)) return
+                    } else if (reply != null) {
+                        assistance.invoke(reply)
+                        return
+                    }
+                    webSocket.cancel()
+                    disconnected("schema")
+                    return
+                }
                 val message = if (text.length <= 8192 && text.toByteArray().size <= 8192)
                     parseObject(text) else null
                 val binding = message?.let(::binding)
@@ -54,28 +71,37 @@ internal class GuidanceConnection(
                 }
             }
 
-            private fun disconnected() {
+            private fun disconnected(category: String = "transport") {
                 player.disconnected(source)
-                failed()
+                if (ended != null) ended.invoke(category) else failed()
             }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = disconnected()
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = disconnected()
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = disconnected()
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = disconnected(closeCategory(code))
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = disconnected(closeCategory(code))
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+                disconnected(response?.code?.let(::closeCategory) ?: "transport")
         },
     )
 
     fun send(kind: String, binding: GuidanceBinding, fields: JSONObject = JSONObject()): Boolean {
-        fields.put("v", 1).put("type", kind).put("session_id", binding.session)
+        fields.put("v", if (assistance == null) 1 else 2).put("type", kind).put("session_id", binding.session)
             .put("epoch", binding.epoch).put("turn_id", binding.turn)
             .put("goal_revision", binding.goalRevision).put("screen_revision", binding.screenRevision)
             .put("generation", binding.generation)
-        return socket.queueSize() <= 8192 && socket.send(fields.toString())
+        val encoded = fields.toString()
+        return encoded.toByteArray().size <= 8192 && socket.queueSize() <= 8192 && socket.send(encoded)
     }
 
     fun close() = socket.cancel()
 
     private companion object {
+        fun closeCategory(code: Int) = when (code) {
+            401, 403, 4401, 4403 -> "authorization"
+            429, 4429 -> "limit"
+            1002, 1003, 1007, 1009 -> "schema"
+            else -> "remote_close"
+        }
+
         fun parseObject(text: String) = try { JSONObject(text) } catch (_: org.json.JSONException) { null }
 
         fun JSONObject.integer(key: String): Long? = when (val value = opt(key)) {

@@ -4,6 +4,8 @@ internal enum class Phase {
     IDLE, STARTING, READY, LAUNCHING, NAVIGATING, VERIFIED_TARGET, RECOVERING, PAUSED_FOR_SYSTEM_UI, STOPPING
 }
 
+internal enum class SettingsAction { STOP, DONE, MORE_HELP }
+
 internal enum class Screen { SELF, DISPLAY, FONT, UNKNOWN, SYSTEM, UNSUPPORTED }
 
 internal data class WindowFacts(
@@ -72,7 +74,12 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     private var transitionEnd = 0L
     private var recoveryStart = 0L
     private var rotationEnd = 0L
-    val observing get() = phase in observingPhases
+    private var shadeEnd = 0L
+    private var returningForHelp = false
+    var goalComplete = false
+        private set
+    val observing get() = phase in observingPhases ||
+        (phase == Phase.PAUSED_FOR_SYSTEM_UI && shadeEnd > 0)
     val active get() = phase != Phase.IDLE && phase != Phase.STOPPING
     fun current(token: Long) = active && token == generation
 
@@ -80,6 +87,9 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
         if (phase != Phase.IDLE) return false
         generation++
         fontScale = FontScaleCheck()
+        goalComplete = false
+        returningForHelp = false
+        shadeEnd = 0L
         expires = now + 120_000
         rotationEnd = 0L
         transitionEnd = now + STARTUP_MS
@@ -107,7 +117,7 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
     // Rebuilding the window gets at most the existing launch budget. If UNKNOWN
     // arrived first, charge the elapsed recovery time against that same budget.
     fun rotation(token: Long, now: Long): Boolean {
-        if (!current(token) || !observing || phase == Phase.LAUNCHING || now >= expires) return false
+        if (!current(token) || !observing || phase in setOf(Phase.LAUNCHING, Phase.PAUSED_FOR_SYSTEM_UI) || now >= expires) return false
         if (phase == Phase.RECOVERING) {
             if (now >= transitionEnd) return false
         } else {
@@ -127,6 +137,7 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
             !access -> "Accessibility access was lost."
             !notification -> "The Stop notification is unavailable."
             now >= expires -> "The two-minute test expired."
+            shadeEnd > 0 && now >= shadeEnd -> "Window recovery expired."
             now < transitionEnd -> null
             phase == Phase.STARTING -> "The Stop notification did not appear."
             phase == Phase.LAUNCHING -> "Timed out waiting for Display Settings."
@@ -135,18 +146,27 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
         }
 
     // Only a fresh FONT result authorizes traversal. Attachment alone never grants capture.
-    fun identify(screen: Screen, now: Long): Boolean {
-        if (!observing) return false
+    fun identify(screen: Screen, now: Long, recoverSystemUi: Boolean = false): Boolean {
+        if (!observing || (shadeEnd > 0 && now >= shadeEnd)) return false
         if (phase == Phase.RECOVERING && now >= transitionEnd) return false
         when (screen) {
-            Screen.SELF -> if (phase != Phase.LAUNCHING) stop()
+            Screen.SELF -> if (returningForHelp) {
+                returningForHelp = false
+                shadeEnd = 0L
+                phase = Phase.READY
+                invalidate()
+            } else if (phase != Phase.LAUNCHING) stop()
             Screen.UNSUPPORTED -> stop()
-            Screen.SYSTEM -> {
+            Screen.SYSTEM -> if (phase != Phase.PAUSED_FOR_SYSTEM_UI) {
+                if (recoverSystemUi) {
+                    val start = if (phase == Phase.RECOVERING) recoveryStart else now
+                    shadeEnd = minOf(expires, start + STARTUP_MS)
+                }
                 phase = Phase.PAUSED_FOR_SYSTEM_UI
                 invalidate()
             }
             Screen.UNKNOWN -> {
-                if (phase != Phase.LAUNCHING && phase != Phase.RECOVERING) {
+                if (phase != Phase.LAUNCHING && phase != Phase.RECOVERING && shadeEnd == 0L) {
                     phase = Phase.RECOVERING
                     recoveryStart = now
                     transitionEnd = if (now < rotationEnd) rotationEnd else now + RECOVERY_MS
@@ -154,6 +174,7 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
                 }
             }
             Screen.DISPLAY, Screen.FONT -> {
+                shadeEnd = 0L
                 if (screen == Screen.DISPLAY || phase != Phase.VERIFIED_TARGET) phase = Phase.NAVIGATING
                 if (screen == Screen.DISPLAY) invalidate()
                 return screen == Screen.FONT
@@ -161,6 +182,30 @@ internal class ProbeLifecycle(seed: Long = 0L, private val invalidate: () -> Uni
         }
         return false
     }
+
+    fun completeGoal(token: Long, scale: Float): Boolean {
+        val baseline = fontScaleBaseline ?: return false
+        if (goalComplete || !acceptsTarget(token) || !scale.isFinite() || scale <= baseline + 0.0001f) {
+            return false
+        }
+        goalComplete = true
+        return true
+    }
+
+    fun beginGoal() {
+        check(phase == Phase.READY)
+        fontScale = FontScaleCheck()
+        goalComplete = false
+    }
+
+    fun moreHelp(token: Long): Boolean {
+        if (!allowsAction(token, SettingsAction.MORE_HELP)) return false
+        returningForHelp = true
+        return true
+    }
+
+    fun allowsAction(token: Long, action: SettingsAction): Boolean =
+        acceptsTarget(token) && !returningForHelp && (action == SettingsAction.STOP || goalComplete)
 
     private fun acceptsTarget(token: Long): Boolean =
         current(token) && (phase == Phase.NAVIGATING || phase == Phase.VERIFIED_TARGET)

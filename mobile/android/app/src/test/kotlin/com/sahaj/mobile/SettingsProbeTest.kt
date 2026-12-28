@@ -1,9 +1,38 @@
 package com.sahaj.mobile
 
+import com.sahaj.mobile.assistance.Reason
+import com.sahaj.mobile.assistance.ScreenNode
+import com.sahaj.mobile.assistance.ScreenSnapshot
+import com.sahaj.mobile.assistance.ScreenWindow
+import com.sahaj.mobile.assistance.Semantics
+import com.sahaj.mobile.assistance.Target
 import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsProbeTest {
+    @Test fun settlingPreservesOnlyAnIdenticalRecentAttachedOutline() {
+        val box = ScreenBox(0, 0, 100, 100)
+        val window = ScreenWindow(true, Selection.APPLICATION, true, Screen.FONT, 1, 0, box, box, null, 1f, 360)
+        val node = ScreenNode(-1, Semantics(), true, box, false)
+        fun sample(w: ScreenWindow = window, n: ScreenNode = node) =
+            ScreenSnapshot(w, 400, 1, 1, false, listOf(n))
+        val previous = Target(ScreenSnapshot(window, 200, 1, 1, true, listOf(node)), 0)
+        fun keep(reason: Reason = Reason.SETTLING, fresh: ScreenSnapshot = sample(), now: Long = 400,
+                 attached: Boolean = true) =
+            SettingsProbe.mayKeepAttached(reason, previous, fresh, box, now, attached)
+
+        assertTrue(keep())
+        assertFalse(keep(attached = false))
+        assertFalse(keep(now = 701))
+        for (reason in listOf(Reason.STALE, Reason.OCCLUDED, Reason.BOUNDS, Reason.HIDDEN, Reason.RESTRICTED)) {
+            assertFalse(keep(reason))
+        }
+        assertFalse(keep(fresh = sample(window.copy(surface = Screen.DISPLAY))))
+        assertFalse(keep(fresh = sample(window.copy(focused = false))))
+        assertFalse(keep(fresh = sample(n = node.copy(enabled = false))))
+        assertFalse(keep(fresh = sample(n = node.copy(box = ScreenBox(1, 0, 100, 100)))))
+    }
+
     @Test fun recoveryDiagnosticsContainOnlyReasonsAndCounts() {
         val app = WindowFacts(413, true, true, true, false, false, true)
         val cover = WindowFacts(426, false, false, false, true, false, true)

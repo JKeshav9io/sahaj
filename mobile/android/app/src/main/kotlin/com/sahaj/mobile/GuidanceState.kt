@@ -27,12 +27,13 @@ internal class GuidanceState(private val session: String, private val nextRevisi
     private var instruction: String? = null
     private var acknowledged = false
     val overlayAccepted get() = acknowledged
-    private val progressCheck = FontSizeProgressCheck()
+    private var progressCheck = FontSizeProgressCheck()
     var target: FontSizeEvidence? = null
         private set
     var goalAccepted = false
         private set
-    val intentPending get() = pending?.screenRevision == 0L
+    var intentPending = false
+        private set
     val progress get() = progressCheck.progress
     val caption: String?
         get() = if (target?.visible != true) null else when (progress) {
@@ -49,7 +50,15 @@ internal class GuidanceState(private val session: String, private val nextRevisi
         return retire()
     }
 
-    fun requestIntent(): GuidanceBinding = nextBinding().also { pending = it }
+    fun complete() {
+        goalAccepted = false
+        clearProposal()
+    }
+
+    fun requestIntent(): GuidanceBinding = nextBinding().also {
+        pending = it
+        intentPending = true
+    }
 
     fun observe(evidence: FontSizeEvidence?): Boolean {
         if (target == evidence) return false
@@ -67,6 +76,7 @@ internal class GuidanceState(private val session: String, private val nextRevisi
 
     private fun clearProposal() {
         pending = null
+        intentPending = false
         proposal = null
         instruction = null
         acknowledged = false
@@ -80,7 +90,9 @@ internal class GuidanceState(private val session: String, private val nextRevisi
     fun acceptIntent(binding: GuidanceBinding, decision: String): Boolean {
         if (!intentPending || binding != pending) return false
         pending = null
+        intentPending = false
         goalAccepted = decision == "INCREASE_FONT_SIZE"
+        if (goalAccepted) progressCheck = FontSizeProgressCheck()
         return true
     }
 
@@ -97,6 +109,7 @@ internal class GuidanceState(private val session: String, private val nextRevisi
     fun failed(binding: GuidanceBinding): Boolean {
         if (binding != pending) return false
         pending = null
+        intentPending = false
         return true
     }
 

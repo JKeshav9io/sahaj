@@ -13,22 +13,29 @@ internal class ScreenObserver<N : Any>(private val access: NodeAccess<N>, privat
     private class Frame<N>(val node: N, val nodeIndex: Int, val count: Int, var next: Int = 0)
 
     private var current: ScreenSnapshot? = null
+    private var lastSnapshot: ScreenSnapshot? = null
     private var semanticRevision = 0L
     private var geometryRevision = 0L
     private var unchangedSince = 0L
 
-    fun invalidate() {
+    fun invalidate(keepStability: Boolean = false) {
         current = null
+        if (!keepStability) lastSnapshot = null
     }
 
     fun isCurrent(snapshot: ScreenSnapshot): Boolean =
         current === snapshot && clock() - snapshot.observedAt in 0..MAX_GAP_MS
 
     fun observe(window: ScreenWindow, root: N?, revalidate: () -> Boolean): Observation {
-        val previous = current
-        invalidate()
+        val previous = lastSnapshot
+        invalidate(keepStability = true)
         var visited = 0
-        fun reject(reason: Reason) = Observation(null, reason, visited)
+        fun reject(reason: Reason): Observation {
+            // A failed post-check cannot authorize this walk. A retry can still
+            // compare its own complete result with recent successful history.
+            if (reason != Reason.STALE) lastSnapshot = null
+            return Observation(null, reason, visited)
+        }
         SafetyPolicy.reject(window)?.let { return reject(it) }
         if (root == null) return reject(Reason.MISSING_ROOT)
 
@@ -113,6 +120,7 @@ internal class ScreenObserver<N : Any>(private val access: NodeAccess<N>, privat
         if (!sameMeaning || !sameGeometry) unchangedSince = now
         val snapshot = ScreenSnapshot(window, now, semanticRevision, geometryRevision,
             started - unchangedSince >= STABILITY_MS, nodes)
+        lastSnapshot = snapshot
         current = snapshot
         return Observation(snapshot, null, visited)
     }

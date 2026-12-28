@@ -39,6 +39,24 @@ class GuidanceStateTest {
         assertNull(flow.confirmOverlay())
     }
 
+    @Test fun explicitNextLegacyGoalKeepsMonotonicScreenRevision() {
+        acceptGoal()
+        flow.observe(evidence)
+        val old = checkNotNull(flow.requestGuide())
+        flow.complete()
+        flow.observe(null)
+        assertFalse(flow.goalAccepted)
+        assertFalse(flow.acceptGuide(old, fixture.getProperty("instruction")))
+        assertNull(flow.requestGuide())
+        flow.beginTurn(2)
+        val next = flow.requestIntent()
+        assertTrue(next.screenRevision > old.screenRevision)
+        assertTrue(flow.acceptIntent(next, "INCREASE_FONT_SIZE"))
+        assertFalse(flow.intentPending)
+        flow.observe(evidence.copy(baseline = 1.2f, scale = 1.2f))
+        assertNotNull(flow.requestGuide())
+    }
+
     @Test fun stopInvalidatesPendingGuideAndExistingTarget() {
         acceptGoal()
         val life = ProbeLifecycle { flow.observe(null); flow.retire() }

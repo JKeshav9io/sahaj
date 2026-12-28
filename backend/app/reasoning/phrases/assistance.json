@@ -1,0 +1,162 @@
+{
+  "ask_size": {
+    "en": "Do you want bigger letters or a bigger display?",
+    "hi": "आप अक्षर बड़े करना चाहते हैं या स्क्रीन पर सब कुछ?",
+    "hinglish": "आप text बड़ा करना चाहते हैं या पूरी display?"
+  },
+  "ask_direction": {
+    "en": "Do you want to make the letters bigger?",
+    "hi": "क्या आप अक्षर बड़े करना चाहते हैं?",
+    "hinglish": "क्या आप text बड़ा करना चाहते हैं?"
+  },
+  "ask_mode": {
+    "en": "Keep the original photo as a document, or convert it?",
+    "hi": "मूल फ़ोटो दस्तावेज़ की तरह रखनी है या उसका रूप बदलना है?",
+    "hinglish": "Original photo को Document की तरह रखना है या convert करना है?"
+  },
+  "ask_again": {
+    "en": "Please say which option you want, in a few words.",
+    "hi": "कृपया अपने चुने हुए विकल्प का नाम बताइए।",
+    "hinglish": "Please अपने चुने हुए option का नाम बताइए।"
+  },
+  "open_settings": {
+    "en": "Open Display Settings to change the text size.",
+    "hi": "अक्षर बड़े करने के लिए Display Settings खोलिए।",
+    "hinglish": "Text बड़ा करने के लिए Display Settings खोलिए।"
+  },
+  "open_font": {
+    "en": "Open Display size and text.",
+    "hi": "Display size and text खोलिए।",
+    "hinglish": "Display size and text खोलिए।"
+  },
+  "font": {
+    "en": "Increase Font size one step.",
+    "hi": "Font size एक कदम बढ़ाइए।",
+    "hinglish": "Font size एक step बढ़ाइए।"
+  },
+  "decreased": {
+    "en": "The text got smaller. Raise Font size above the starting size.",
+    "hi": "अक्षर छोटे हो गए। Font size को शुरुआत से ज़्यादा बढ़ाइए।",
+    "hinglish": "Text छोटा हो गया। Font size को पहले से ज़्यादा बढ़ाइए।"
+  },
+  "display_changed": {
+    "en": "Display size changed. Use Font size to enlarge just the letters.",
+    "hi": "पूरे पर्दे का आकार बदल गया। केवल अक्षर बढ़ाने के लिए Font size चुनिए।",
+    "hinglish": "Display size बदला है। सिर्फ़ text बढ़ाने के लिए Font size चुनिए।"
+  },
+  "increased": {
+    "en": "Your text size has increased. Do you need more help?",
+    "hi": "आपके फ़ोन का टेक्स्ट बड़ा हो गया है। क्या आपको और मदद चाहिए?",
+    "hinglish": "आपके फ़ोन का text size बढ़ गया है। क्या आपको और मदद चाहिए?"
+  },
+  "why_font": {
+    "en": "Font size changes the letters. Display size also changes icons.",
+    "hi": "Font size से अक्षर बदलते हैं। Display size से चिह्न भी बदलते हैं।",
+    "hinglish": "Font size से text बदलता है। Display size से icons भी बदलते हैं।"
+  },
+  "open_generic": {
+    "en": "Open Calculator to find the controls.",
+    "hi": "बटन देखने के लिए कैलकुलेटर खोलिए।",
+    "hinglish": "Buttons देखने के लिए Calculator खोलिए।"
+  },
+  "start_sum": {
+    "en": "Start with 2. Enter the rest of your sum yourself.",
+    "hi": "दो से शुरू कीजिए। बाकी का जोड़ ख़ुद दर्ज कीजिए।",
+    "hinglish": "दो से शुरू कीजिए। बाकी sum ख़ुद डालिए।"
+  },
+  "digit": {
+    "en": "Tap the number 2.",
+    "hi": "अंक दो पर दबाइए।",
+    "hinglish": "Number दो पर tap कीजिए।"
+  },
+  "add": {
+    "en": "Tap the plus sign to add.",
+    "hi": "जोड़ने के लिए धन के निशान को दबाइए।",
+    "hinglish": "Add करने के लिए plus का निशान दबाइए।"
+  },
+  "equals": {
+    "en": "Tap equals to see the result.",
+    "hi": "नतीजा देखने के लिए बराबर का निशान दबाइए।",
+    "hinglish": "Result देखने के लिए equals दबाइए।"
+  },
+  "observed": {
+    "en": "The result view appeared. Please check the number yourself.",
+    "hi": "नतीजा दिखाई दिया है। कृपया संख्या ख़ुद जाँचिए।",
+    "hinglish": "Result दिख रहा है। Number ख़ुद check कीजिए।"
+  },
+  "why_generic": {
+    "en": "The plus sign adds numbers. Equals shows the result.",
+    "hi": "धन का निशान जोड़ता है। बराबर का निशान नतीजा दिखाता है।",
+    "hinglish": "Plus से जोड़ते हैं। Equals से result दिखता है।"
+  },
+  "open_chat": {
+    "en": "Open the intended test chat yourself.",
+    "hi": "जिस परीक्षण चैट की ज़रूरत है उसे ख़ुद खोलिए।",
+    "hinglish": "सही test chat ख़ुद खोलिए।"
+  },
+  "check_chat": {
+    "en": "I can’t verify the recipient. Please check the chat yourself.",
+    "hi": "मैं पाने वाले की पहचान जाँच नहीं पाया। कृपया चैट ख़ुद जाँचिए।",
+    "hinglish": "मैं recipient verify नहीं कर पाया। Chat ख़ुद check कीजिए।"
+  },
+  "wrong_chat": {
+    "en": "This chat doesn’t match. Go back and check the recipient.",
+    "hi": "यह सही चैट नहीं है। वापस जाकर पाने वाले की पहचान जाँचिए।",
+    "hinglish": "यह सही chat नहीं है। Back जाकर recipient check कीजिए।"
+  },
+  "attach": {
+    "en": "Open the attachment menu.",
+    "hi": "संलग्न करने का विकल्प खोलिए।",
+    "hinglish": "Attachment menu खोलिए।"
+  },
+  "document": {
+    "en": "Choose Document. File selection is private.",
+    "hi": "Document चुनिए। फ़ाइल आप निजी तौर पर चुनेंगे।",
+    "hinglish": "Document चुनिए। File selection private रहेगा।"
+  },
+  "gallery": {
+    "en": "Gallery is a different route. Go back to the chat.",
+    "hi": "गैलरी अलग रास्ता है। चैट पर वापस जाइए।",
+    "hinglish": "Gallery अलग रास्ता है। Chat पर वापस जाइए।"
+  },
+  "why_document": {
+    "en": "Document keeps the original file. Converting it is a separate step.",
+    "hi": "Document से मूल फ़ाइल रहती है। रूप बदलना अलग काम है।",
+    "hinglish": "Document से original file रहती है। Convert करना अलग step है।"
+  },
+  "reported": {
+    "en": "I heard you. I can’t verify that change yet.",
+    "hi": "आपकी बात सुनी। अभी बदलाव की पुष्टि नहीं हो सकी।",
+    "hinglish": "आपकी बात सुनी। Change अभी verify नहीं हुआ।"
+  },
+  "handoff": {
+    "en": "I can’t verify the next step. Please check it yourself or ask someone you trust.",
+    "hi": "अगले कदम की पुष्टि नहीं हो सकी। ख़ुद जाँचिए या किसी भरोसेमंद व्यक्ति से पूछिए।",
+    "hinglish": "अगला step verify नहीं हुआ। ख़ुद check कीजिए या किसी भरोसेमंद से पूछिए।"
+  },
+  "unsupported": {
+    "en": "I can’t guide that request here. Please try another task.",
+    "hi": "यहाँ उस काम में मदद नहीं हो पाएगी। कोई दूसरा काम बताइए।",
+    "hinglish": "इस काम में help नहीं हो पाएगी। कोई दूसरा task बताइए।"
+  },
+  "pause": {
+    "en": "Assistance paused.",
+    "hi": "मदद रोक दी गई है।",
+    "hinglish": "Help pause हो गई है।"
+  },
+  "stop": {
+    "en": "Assistance stopped.",
+    "hi": "मदद बंद हो गई है।",
+    "hinglish": "Help बंद हो गई है।"
+  },
+  "cancel": {
+    "en": "This task is cancelled.",
+    "hi": "यह काम रद्द कर दिया गया है।",
+    "hinglish": "यह task cancel हो गया है।"
+  },
+  "wait": {
+    "en": "",
+    "hi": "",
+    "hinglish": ""
+  }
+}

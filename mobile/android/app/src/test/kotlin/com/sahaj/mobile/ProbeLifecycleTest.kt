@@ -33,6 +33,88 @@ class ProbeLifecycleTest {
         assertFalse(life.rotation(life.generation, 120000))
     }
 
+    @Test fun guidedShadeForThreeSecondsRequiresFreshTargetAndCanRepeat() {
+        launch()
+        val token = life.generation
+        assertTrue(life.target(token, true))
+        for (start in listOf(100L, 4000L)) {
+            val before = invalidations
+            assertFalse(life.identify(Screen.SYSTEM, start, recoverSystemUi = true))
+            assertEquals(before + 1, invalidations)
+            assertTrue(life.observing)
+            assertFalse(life.target(token, true))
+            assertFalse(life.allowsAction(token, SettingsAction.STOP))
+            assertFalse(life.identify(Screen.UNKNOWN, start + 2000, recoverSystemUi = true))
+            assertNull(failure(start + 3000))
+            assertTrue(life.identify(Screen.FONT, start + 3000, recoverSystemUi = true))
+            assertEquals(Phase.NAVIGATING, life.phase)
+            assertTrue(life.target(token, true))
+        }
+        assertTrue(life.notificationStop(token))
+    }
+
+    @Test fun guidedShadeDeadlineCannotBeExtendedByWindowEvents() {
+        launch()
+        life.identify(Screen.UNKNOWN, 100, recoverSystemUi = true)
+        life.identify(Screen.SYSTEM, 150, recoverSystemUi = true)
+        life.identify(Screen.SYSTEM, 4500, recoverSystemUi = true)
+        assertNull(failure(5099))
+        assertEquals("Window recovery expired.", failure(5100))
+        assertFalse(life.identify(Screen.FONT, 5100, recoverSystemUi = true))
+        assertTrue(life.notificationStop(life.generation))
+    }
+
+    @Test fun completedGoalSurvivesRestorationRotationAndShadeUntilExplicitNextGoal() {
+        launch()
+        val token = life.generation
+        assertTrue(life.observeVerifiedFontScale(token, 1f))
+        assertFalse(life.completeGoal(token, .9f))
+        assertFalse(life.completeGoal(token, 1f))
+        assertTrue(life.completeGoal(token, 1.1f))
+        assertTrue(life.observeVerifiedFontScale(token, 1f))
+        assertTrue(life.rotation(token, 100))
+        life.identify(Screen.SYSTEM, 150, recoverSystemUi = true)
+        assertTrue(life.identify(Screen.FONT, 3000, recoverSystemUi = true))
+        assertTrue(life.goalComplete)
+        assertFalse(life.completeGoal(token, 1.2f))
+        assertTrue(life.moreHelp(token))
+        assertFalse(life.moreHelp(token))
+        assertFalse(life.identify(Screen.SELF, 3100, recoverSystemUi = true))
+        assertEquals(Phase.READY, life.phase)
+        assertTrue(life.current(token))
+        assertTrue(life.goalComplete)
+        life.beginGoal()
+        assertFalse(life.goalComplete)
+        assertNull(life.fontScaleBaseline)
+        assertTrue(life.open(3200))
+        assertTrue(life.identify(Screen.FONT, 3300))
+        assertTrue(life.observeVerifiedFontScale(token, 1.2f))
+        assertFalse(life.completeGoal(token, 1.2f))
+        assertTrue(life.completeGoal(token, 1.3f))
+    }
+
+    @Test fun settingsActionsUseTheCurrentSessionAndDoneRequiresCompletion() {
+        launch()
+        val token = life.generation
+        assertFalse(life.allowsAction(token - 1, SettingsAction.STOP))
+        assertTrue(life.allowsAction(token, SettingsAction.STOP))
+        assertFalse(life.allowsAction(token, SettingsAction.DONE))
+        assertFalse(life.moreHelp(token))
+        val before = invalidations
+        life.stop()
+        assertEquals(before + 1, invalidations)
+        assertFalse(life.allowsAction(token, SettingsAction.STOP))
+        life.closed()
+        launch()
+        val next = life.generation
+        life.observeVerifiedFontScale(next, 1f)
+        assertTrue(life.completeGoal(next, 1.1f))
+        assertTrue(life.allowsAction(next, SettingsAction.DONE))
+        life.stop()
+        assertFalse(life.active)
+        assertFalse(life.moreHelp(next))
+    }
+
     @Test fun systemPauseDuringRotationStillRequiresStop() {
         launch()
         assertTrue(life.rotation(life.generation, 100))

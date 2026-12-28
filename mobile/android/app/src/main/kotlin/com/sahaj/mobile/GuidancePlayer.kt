@@ -12,6 +12,16 @@ import java.util.concurrent.TimeUnit
 internal const val OUTPUT_CHUNK_BYTES = 640
 internal const val OUTPUT_WINDOW = 12
 internal const val OUTPUT_MAX_BYTES = 256_000
+private const val TRACK_MAX_BUFFER_BYTES = 7_680
+private const val TRACK_MAX_BUFFER_FRAMES = 3_840
+
+private fun failureCategory(error: RuntimeException): String = when (error) {
+    is SecurityException -> "security"
+    is UnsupportedOperationException -> "unsupported"
+    is IllegalArgumentException -> "invalid_argument"
+    is IllegalStateException -> "invalid_state"
+    else -> "runtime"
+}
 
 internal interface GuidanceAudioSink {
     val primingFrames: Int get() = OUTPUT_CHUNK_BYTES
@@ -23,7 +33,7 @@ internal interface GuidanceAudioSink {
 
 /** Bounded socket ingress, with a single worker owning the audio device. */
 internal class GuidancePlayer(
-    private val makeSink: () -> GuidanceAudioSink = ::TrackSink,
+    private val makeSink: (() -> GuidanceAudioSink)? = null,
     private val log: (String) -> Unit = {},
 ) {
     private data class Chunk(val sequence: Int, val bytes: ByteArray)
@@ -82,7 +92,10 @@ internal class GuidancePlayer(
 
     fun start(source: Any, binding: GuidanceBinding, id: Long) = synchronized(gate) {
         val output = active?.takeIf { it.source === source && it.binding == binding } ?: return@synchronized
-        if (output.id == 0L) output.id = id
+        if (output.id == 0L) {
+            output.id = id
+            diagnostic(output, "stage=stream_start stream=$id")
+        }
     }
 
     fun binary(source: Any, message: ByteArray) {
@@ -95,13 +108,22 @@ internal class GuidancePlayer(
         synchronized(gate) {
             val output = active?.takeIf { it.source === source && it.id != 0L && it.id == id } ?: return
             val size = header.remaining()
-            if (version != 1 || kind != 2 || sequence != output.chunks || output.ended ||
-                output.short || size !in 2..OUTPUT_CHUNK_BYTES || size % 2 != 0 ||
-                output.bytes + size > OUTPUT_MAX_BYTES || output.queue.size >= OUTPUT_WINDOW
-            ) {
-                fail(output)
+            val rejection = when {
+                version != 1 || kind != 2 -> "header"
+                sequence != output.chunks -> "sequence"
+                output.ended -> "after_end"
+                output.short -> "after_short_chunk"
+                size !in 2..OUTPUT_CHUNK_BYTES || size % 2 != 0 -> "chunk_size"
+                output.bytes + size > OUTPUT_MAX_BYTES -> "byte_limit"
+                output.queue.size >= OUTPUT_WINDOW -> "queue_limit"
+                else -> null
+            }
+            if (rejection != null) {
+                fail(output, "stage=ingress reason=$rejection seq=$sequence expected=${output.chunks}" +
+                    " bytes=$size total_bytes=${output.bytes} queued=${output.queue.size}")
                 return
             }
+            if (output.chunks == 0) diagnostic(output, "stage=first_chunk bytes=$size")
             output.queue.add(Chunk(sequence, message.copyOfRange(10, message.size)))
             output.chunks++
             output.bytes += size
@@ -114,7 +136,8 @@ internal class GuidancePlayer(
         val output = active?.takeIf { it.source === source && it.binding == binding && it.id == id }
             ?: return@synchronized
         if (output.ended || chunks <= 0 || output.chunks != chunks || output.bytes != bytes) {
-            fail(output)
+            fail(output, "stage=stream_end reason=invalid_totals chunks=$chunks bytes=$bytes" +
+                " received_chunks=${output.chunks} received_bytes=${output.bytes} ended=${output.ended}")
         } else {
             output.ended = true
             schedule()
@@ -122,7 +145,10 @@ internal class GuidancePlayer(
     }
 
     fun error(source: Any, binding: GuidanceBinding, id: Long?) = synchronized(gate) {
-        if (active?.let { it.source === source && it.binding == binding && it.id == (id ?: 0L) } == true) retire()
+        val output = active?.takeIf { it.source === source && it.binding == binding && it.id == (id ?: 0L) }
+            ?: return@synchronized
+        diagnostic(output, "stage=stream_error")
+        retire()
     }
 
     // Call while holding gate.
@@ -132,9 +158,13 @@ internal class GuidancePlayer(
         worker.schedule(::pump, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun fail(output: Output) = synchronized(gate) {
+    private fun diagnostic(output: Output, detail: String) =
+        log("Guidance audio diagnostic generation=${output.binding.generation} $detail")
+
+    private fun fail(output: Output, detail: String) = synchronized(gate) {
         if (active !== output) return@synchronized
         retire()
+        diagnostic(output, detail)
         log("Guidance playback failed generation=${output.binding.generation}")
         if (output.id != 0L) output.cancel(output.id)
     }
@@ -148,12 +178,13 @@ internal class GuidancePlayer(
         }
         if (owner !== output) clear(flush = true)
         if (output == null) return
+        var stage = "sink_create"
         try {
             val ready = synchronized(gate) {
                 active === output && (sink != null || output.queue.size >= 2 || output.ended)
             }
             if (!ready) return
-            val target = sink ?: makeSink().also {
+            val target = sink ?: (makeSink?.invoke() ?: TrackSink { diagnostic(output, it) }).also {
                 sink = it
                 owner = output
                 lastProgress = System.nanoTime()
@@ -162,8 +193,12 @@ internal class GuidancePlayer(
             val chunk = pending ?: synchronized(gate) { output.queue.poll() }.also { pending = it }
             if (chunk != null) {
                 if (!current(output)) return
+                stage = "write"
                 val count = target.write(chunk.bytes, offset)
-                check(count in 0..(chunk.bytes.size - offset) && count % 2 == 0)
+                if (count !in 0..(chunk.bytes.size - offset) || count % 2 != 0) {
+                    fail(output, "stage=write reason=invalid_result result=$count")
+                    return
+                }
                 if (count > 0) {
                     offset += count
                     written += count / 2
@@ -171,6 +206,7 @@ internal class GuidancePlayer(
                     if (offset == chunk.bytes.size) {
                         pending = null
                         offset = 0
+                        stage = "ack"
                         if (current(output)) output.ack(output.id, chunk.sequence)
                     }
                 }
@@ -178,12 +214,15 @@ internal class GuidancePlayer(
             val submittedAll = synchronized(gate) {
                 output.ended && output.queue.isEmpty() && pending == null
             }
+            stage = "priming"
             if (!playing && (written >= target.primingFrames || submittedAll && written > 0) &&
                 current(output)
             ) {
+                stage = "play"
                 target.play()
                 playing = true
             }
+            stage = "playback_head"
             val rendered = if (playing) target.renderedFrames() else 0
             if (rendered > 0 && !firstRendered && current(output)) {
                 firstRendered = true
@@ -195,12 +234,12 @@ internal class GuidancePlayer(
                 return
             }
             if (System.nanoTime() - lastProgress > TimeUnit.SECONDS.toNanos(2)) {
-                fail(output)
+                fail(output, "stage=progress reason=timeout written=$written rendered=$rendered")
                 return
             }
             synchronized(gate) { if (active === output) schedule(5) }
-        } catch (_: RuntimeException) {
-            fail(output)
+        } catch (error: RuntimeException) {
+            fail(output, "stage=$stage reason=${failureCategory(error)}")
         } finally {
             if (!current(output)) clear(flush = true)
         }
@@ -225,34 +264,11 @@ internal class GuidancePlayer(
     }
 }
 
-private class TrackSink : GuidanceAudioSink {
-    private val track: AudioTrack
+private class TrackSink(diagnostic: (String) -> Unit) : GuidanceAudioSink {
+    private val track = initializeTrack(diagnostic)
     private var primedFrames = 0
     override val primingFrames: Int
         get() = if (Build.VERSION.SDK_INT >= 31) OUTPUT_CHUNK_BYTES else track.bufferSizeInFrames
-
-    init {
-        val minimum = AudioTrack.getMinBufferSize(
-            16_000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-        )
-        check(minimum in 1..7680)
-        track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(16_000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setBufferSizeInBytes(maxOf(minimum, 1280))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        try {
-            check(track.state == AudioTrack.STATE_INITIALIZED)
-            if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(1)
-            check(track.bufferSizeInFrames in 1..3840)
-        } catch (failure: RuntimeException) {
-            track.release()
-            throw failure
-        }
-    }
 
     override fun write(bytes: ByteArray, offset: Int): Int {
         val count = track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
@@ -280,5 +296,72 @@ private class TrackSink : GuidanceAudioSink {
         } finally {
             track.release()
         }
+    }
+}
+
+private fun initializeTrack(diagnostic: (String) -> Unit): AudioTrack {
+    val started = System.nanoTime()
+    var stage = "min_buffer_query"
+    var minimum: Int? = null
+    var requested: Int? = null
+    var state: Int? = null
+    var threshold: Int? = null
+    var frames: Int? = null
+    var built: AudioTrack? = null
+
+    fun report(result: String, detail: String = "") = diagnostic(
+        "stage=track_init step=$stage result=$result sdk=${Build.VERSION.SDK_INT}" +
+            " minimum_bytes=$minimum requested_bytes=$requested state=$state" +
+            " threshold_frames=$threshold buffer_frames=$frames" +
+            " max_bytes=$TRACK_MAX_BUFFER_BYTES max_frames=$TRACK_MAX_BUFFER_FRAMES" +
+            " elapsed_ms=${(System.nanoTime() - started) / 1_000_000}$detail",
+    )
+
+    try {
+        val minBytes = AudioTrack.getMinBufferSize(
+            16_000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+        )
+        minimum = minBytes
+        stage = when {
+            minBytes <= 0 -> "min_buffer_result"
+            minBytes > TRACK_MAX_BUFFER_BYTES -> "min_buffer_cap"
+            else -> "attributes"
+        }
+        check(minBytes in 1..TRACK_MAX_BUFFER_BYTES)
+        val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        stage = "format"
+        val format = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(16_000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
+        stage = "builder"
+        val bytes = maxOf(minBytes, 1280)
+        requested = bytes
+        val track = AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(format)
+            .setBufferSizeInBytes(bytes).setTransferMode(AudioTrack.MODE_STREAM).build()
+        built = track
+        stage = "state"
+        state = track.state
+        check(state == AudioTrack.STATE_INITIALIZED)
+        if (Build.VERSION.SDK_INT >= 31) {
+            stage = "start_threshold"
+            threshold = track.setStartThresholdInFrames(1)
+        }
+        stage = "buffer_frames_query"
+        val bufferFrames = track.bufferSizeInFrames
+        frames = bufferFrames
+        stage = "buffer_frames_cap"
+        check(bufferFrames in 1..TRACK_MAX_BUFFER_FRAMES)
+        stage = "ready"
+        report("ok")
+        return track
+    } catch (error: RuntimeException) {
+        val cleanup = if (built == null) "no_track" else try {
+            built.release()
+            "released"
+        } catch (releaseError: RuntimeException) {
+            "failed_${failureCategory(releaseError)}"
+        }
+        report("failed", " reason=${failureCategory(error)} cleanup=$cleanup")
+        throw error
     }
 }

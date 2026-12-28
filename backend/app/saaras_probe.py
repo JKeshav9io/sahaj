@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 from collections.abc import Callable
+from dataclasses import replace
 from http import HTTPStatus
 from urllib.parse import urlencode
 
@@ -15,6 +16,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from .orchestration.assistance_session import AssistanceSession
 from .orchestration.guidance_session import run_guidance
 from .providers.sarvam.bulbul import BulbulConfig, SarvamBulbul
 from .providers.sarvam.chat import MODELS, ProviderError, SarvamChat, client_for
@@ -116,7 +118,11 @@ async def run_turn(client, provider, frames: ClientFrames) -> None:
 
 def process_request_for(token: str) -> Callable:
     def process_request(connection, request):
-        if request.path not in {"/guidance", *(f"/ptt?language={lang}" for lang in LANGUAGES)}:
+        if request.path not in {
+            "/guidance",
+            "/guidance/v2",
+            *(f"/ptt?language={lang}" for lang in LANGUAGES),
+        }:
             return connection.respond(HTTPStatus.NOT_FOUND, "Unsupported route\n")
         authorization = request.headers.get_all("Authorization")
         if len(authorization) != 1 or not secrets.compare_digest(
@@ -199,7 +205,13 @@ async def relay_saaras(client, key: str, language: str) -> None:
 
 
 async def relay_guidance(
-    client, key: str, model: str, bulbul: BulbulConfig, admit: Callable[[], bool] = lambda: True
+    client,
+    key: str,
+    model: str,
+    bulbul: BulbulConfig,
+    admit: Callable[[], bool] = lambda: True,
+    *,
+    v2: bool = False,
 ) -> None:
     async with client_for(key) as http:
         chat, speech = SarvamChat(http, model), SarvamBulbul(http, bulbul)
@@ -214,11 +226,19 @@ async def relay_guidance(
                 raise ProviderError("demo_usage_limit")
             return speech.pcm(text)
 
+        def speak_assistance(text, language):
+            if not admit():
+                raise ProviderError("demo_usage_limit")
+            config = replace(bulbul, language="en-IN" if language == "en" else "hi-IN")
+            return SarvamBulbul(http, config).pcm(text)
+
         await run_guidance(
             client,
             complete,
             lambda marker: print(marker, flush=True),
             synthesize=synthesize,
+            assistance=AssistanceSession() if v2 else None,
+            speak_assistance=speak_assistance if v2 else None,
         )
 
 
@@ -228,13 +248,14 @@ async def serve_probe(key: str, token: str, model: str, bulbul: BulbulConfig) ->
 
     async def handler(client: ServerConnection) -> None:
         nonlocal active, guidance_active
-        if client.request.path == "/guidance":
+        if client.request.path in {"/guidance", "/guidance/v2"}:
             if guidance_active:
                 await client.close(1013, "guidance_busy")
                 return
             guidance_active = True
             try:
-                await relay_guidance(client, key, model, bulbul)
+                options = {"v2": True} if client.request.path == "/guidance/v2" else {}
+                await relay_guidance(client, key, model, bulbul, **options)
             finally:
                 guidance_active = False
             return

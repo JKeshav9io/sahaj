@@ -13,19 +13,35 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.sahaj.mobile.assistance.Observation
+import com.sahaj.mobile.assistance.Reason
+import com.sahaj.mobile.assistance.ScreenSnapshot
+import com.sahaj.mobile.assistance.Target
+import com.sahaj.mobile.assistance.ScreenObserver
+import com.sahaj.mobile.assistance.TargetResolver
+import com.sahaj.mobile.assistance.adapters.SettingsAdapter
 import com.sahaj.mobile.assistance.ScreenWindow
 import com.sahaj.mobile.assistance.adapters.SettingsNodes
 import com.sahaj.mobile.assistance.adapters.SettingsShadow
 
 class SettingsProbe : AccessibilityService() {
     private val shadow = SettingsShadow(SettingsNodes, SystemClock::elapsedRealtime)
+    private val activeObserver = ScreenObserver(SettingsNodes, SystemClock::elapsedRealtime)
+    private val activeResolver = TargetResolver(activeObserver)
     private var outline: View? = null
+    private var verifiedEvidence: Target? = null
+    private var actions: View? = null
+    private var actionsId = -1
+    private var actionsRegion: Rect? = null
+    private var actionsContent: Pair<Boolean, String>? = null
     private var caption: TextView? = null
     private var overlayBounds: Rect? = null
     private var outlinedBounds: Rect? = null
@@ -45,6 +61,7 @@ class SettingsProbe : AccessibilityService() {
     }
 
     fun expectDisplay() {
+        activeObserver.invalidate()
         shadow.reset()
         observationToken = ProbeSession.generation
         orientation = resources.configuration.orientation
@@ -70,6 +87,7 @@ class SettingsProbe : AccessibilityService() {
         }
         // Event senders include overlays and outgoing activities. Validate the live window instead.
         if (event.packageName?.toString() != packageName) {
+            activeObserver.invalidate(keepStability = true)
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) shadow.contentChanged()
             else shadow.invalidate()
         }
@@ -91,6 +109,9 @@ class SettingsProbe : AccessibilityService() {
         if (ProbeSession.observer !== this || !ProbeSession.observing) return
         probeLog("configuration changed")
         finishShadowInterval()
+        activeObserver.invalidate()
+        clearHighlight("CONFIGURATION")
+        clearActions()
         ProbeSession.noTarget()
         inspect()
     }
@@ -107,6 +128,8 @@ class SettingsProbe : AccessibilityService() {
         orientation = current
         if (previous == Configuration.ORIENTATION_UNDEFINED) return
         shadow.invalidate()
+        activeObserver.invalidate()
+        clearHighlight("ROTATION")
         nextScan = 0L
         ProbeSession.rotation(this, observationToken)
     }
@@ -163,7 +186,8 @@ class SettingsProbe : AccessibilityService() {
                 it.type == AccessibilityWindowInfo.TYPE_APPLICATION,
                 system,
                 it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
-                    outlineId >= 0 && it.id == outlineId && outline?.isAttachedToWindow == true,
+                    ((outlineId >= 0 && it.id == outlineId && outline?.isAttachedToWindow == true) ||
+                        (actionsId >= 0 && it.id == actionsId && actions?.isAttachedToWindow == true)),
                 bounds.isEmpty || content.isEmpty || Rect.intersects(bounds, content), edge,
             )
         }
@@ -178,6 +202,9 @@ class SettingsProbe : AccessibilityService() {
         val selection = live.selection
         if (selection != Selection.APPLICATION || window == null || content.isEmpty) {
             shadow.invalidate()
+            activeObserver.invalidate()
+            clearActions()
+            clearHighlight(if (selection == Selection.SYSTEM) "SYSTEM_UI" else "WINDOW")
             diagnostic(windowDiagnostic(selection, live.facts, content.isEmpty))
             ProbeSession.identify(if (selection == Selection.SYSTEM) Screen.SYSTEM else Screen.UNKNOWN)
             setLayoutNodes(false)
@@ -187,6 +214,9 @@ class SettingsProbe : AccessibilityService() {
             else if (android.os.Build.VERSION.SDK_INT >= 33) window.getRoot(0) else window.root
         if (root == null) {
             shadow.invalidate()
+            activeObserver.invalidate()
+            clearActions()
+            clearHighlight("MISSING_ROOT")
             diagnostic("window=MISSING_ROOT")
             ProbeSession.identify(Screen.UNKNOWN)
             setLayoutNodes(false)
@@ -198,11 +228,20 @@ class SettingsProbe : AccessibilityService() {
                 if (source == SETTINGS) window.title else null)
             if (lastWindowId != window.id) {
                 shadow.invalidate()
+                activeObserver.invalidate()
+                clearActions()
+                clearHighlight("WINDOW_REPLACED")
                 ProbeSession.noTarget()
                 lastWindowId = window.id
                 nextScan = 0
             }
+            if (screen != Screen.FONT) {
+                activeObserver.invalidate()
+                clearHighlight(screen.name)
+            }
             if (!ProbeSession.identify(screen)) {
+                if (screen == Screen.DISPLAY) showActions(content, null, shortcut, ProbeSession.generation)
+                else clearActions()
                 shadow.invalidate()
                 setLayoutNodes(false)
                 val reason = when {
@@ -223,13 +262,77 @@ class SettingsProbe : AccessibilityService() {
             ProbeSession.noteInspection()
             val layouts = includeLayouts
             val target = findFontSize(root, window)
-            handleLegacyTarget(target, shortcut, content, token, window)
+            if (!ProbeSession.goalComplete) {
+                if (ProbeSession.assistanceMode) {
+                    resolveAssistance(live, window, root, target, token, layouts == includeLayouts)
+                } else handleLegacyTarget(target, shortcut, content, token, window)
+            }
+            if (target != null) showActions(content, target, shortcut, token)
+            else clearActions()
             if (layouts != includeLayouts) shadow.invalidate()
             else if (ProbeSession.debugBuild && ProbeSession.observing) {
                 compareShadow(live, window, root, token, target)
             }
         } finally {
             releaseNode(root)
+        }
+    }
+
+    private fun resolveAssistance(
+        live: Foreground, window: AccessibilityWindowInfo, root: AccessibilityNodeInfo,
+        legacy: Rect?, token: Long, layoutUnchanged: Boolean,
+    ) {
+        fun reject(reason: String) {
+            // Keep the new walk's history while it earns stability.
+            if (reason != Reason.SETTLING.name) activeObserver.invalidate()
+            diagnostic("eligible reason=$reason action=retire")
+            clearHighlight(reason)
+            ProbeSession.noTarget()
+        }
+        if (legacy == null || !layoutUnchanged) {
+            reject(if (layoutUnchanged) "MISSING" else "NEEDS_LAYOUT")
+            return
+        }
+        val expected = shadowWindow(live, window, token)
+        val observation = try {
+            observeAssistance(expected, root, token)
+        } catch (_: RuntimeException) {
+            reject("UNAVAILABLE")
+            return
+        }
+        val snapshot = observation.snapshot
+        val resolution = snapshot?.let { activeResolver.resolve(it, SettingsAdapter::fontSize) }
+        val target = resolution?.target
+        val reason = observation.rejection ?: checkNotNull(resolution).reason
+        if (target != null && target.box == legacy.box()) {
+            handleLegacyTarget(legacy, live.shortcut, live.content, token, window)
+            if (ProbeSession.verified && outline?.isLaidOut == true && outlinedBounds == legacy) {
+                verifiedEvidence = target
+            }
+        } else if (mayKeepAttached(
+                reason, verifiedEvidence, snapshot, legacy.box(), SystemClock.elapsedRealtime(),
+                ProbeSession.verified && outline?.isAttachedToWindow == true &&
+                    outline?.isLaidOut == true && outlinedBounds == legacy,
+            )
+        ) {
+            diagnostic("eligible reason=$reason action=keep_attached")
+        } else {
+            reject(if (target != null) "GEOMETRY" else reason.name)
+        }
+    }
+
+    private fun observeAssistance(expected: ScreenWindow, root: AccessibilityNodeInfo, token: Long): Observation {
+        val observation = activeObserver.observe(expected, root) { stillCurrent(expected, token) }
+        if (observation.rejection != Reason.STALE || !stillCurrent(expected, token)) return observation
+
+        // Reacquire the native root. The rejected walk grants no authority.
+        val fresh = rootInActiveWindow ?: return observation
+        return try {
+            val retried = activeObserver.observe(expected, fresh) { stillCurrent(expected, token) }
+            diagnostic("eligible reason=STALE action=retry result=${retried.rejection ?: "COMPLETE"}")
+            retried
+        } finally {
+            releaseNode(fresh)
         }
     }
 
@@ -437,6 +540,7 @@ class SettingsProbe : AccessibilityService() {
     private fun showHighlight(bounds: Rect, token: Long, content: Rect, shortcut: Rect?): Boolean {
         // During relayout a valid semantic frame can still be outside the live viewport.
         if (bounds.isEmpty || !content.contains(bounds)) {
+            clearHighlight("BOUNDS")
             ProbeSession.noTarget()
             return false
         }
@@ -447,8 +551,8 @@ class SettingsProbe : AccessibilityService() {
         val showCaption = text != null && content.contains(captionArea) &&
             shortcut?.let { Rect.intersects(it, captionArea) } != true
         if (ProbeSession.guidanceMode && !showCaption) {
+            clearHighlight("CAPTION_BOUNDS")
             ProbeSession.acceptedOverlayLost()
-            clearHighlight()
             return false
         }
         if (showCaption) region.top = captionArea.top
@@ -467,8 +571,9 @@ class SettingsProbe : AccessibilityService() {
             return false
         }
         if (current != null) {
+            clearHighlight("GEOMETRY")
             if (ProbeSession.acceptedOverlayLost()) return false
-            if (ProbeSession.guidanceMode) clearHighlight() else ProbeSession.noTarget()
+            if (!ProbeSession.guidanceMode) ProbeSession.noTarget()
         }
         val manager = getSystemService(WindowManager::class.java)
         val params = WindowManager.LayoutParams(
@@ -500,6 +605,8 @@ class SettingsProbe : AccessibilityService() {
                     override fun onViewDetachedFromWindow(view: View) {
                         if (outline === view && ProbeSession.generation == token) {
                             outline = null
+                            verifiedEvidence = null
+                            probeLog("overlay removed reason=DETACHED")
                             caption = null
                             overlayBounds = null
                             outlineId = -1
@@ -541,8 +648,137 @@ class SettingsProbe : AccessibilityService() {
         }
     }
 
-    fun clearHighlight() {
+    private fun showActions(content: Rect, target: Rect?, shortcut: Rect?, token: Long) {
+        if (!ProbeSession.canShowActions(token)) {
+            clearActions()
+            return
+        }
+        fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+        val completed = ProbeSession.goalComplete
+        val language = ProbeSession.completionLanguage
+        val key = completed to language
+        val localized = language != "en"
+        val panel = (if (actionsContent == key) actions else null) ?: LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xff162329.toInt())
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            val panelView = this
+            fun button(label: String, action: SettingsAction) {
+                addView(Button(this@SettingsProbe).apply {
+                    text = label
+                    isAllCaps = false
+                    minimumHeight = dp(48)
+                    minHeight = dp(48)
+                    setOnClickListener {
+                        if (actions !== panelView || !ProbeSession.canShowActions(token)) return@setOnClickListener
+                        inspect()
+                        if (actions !== panelView || !ProbeSession.canShowActions(token)) return@setOnClickListener
+                        if (action == SettingsAction.MORE_HELP) ProbeSession.moreHelp(token)
+                        else ProbeSession.stopFromSettings(token, action)
+                    }
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            if (completed) {
+                addView(TextView(this@SettingsProbe).apply {
+                    text = ProbeSession.completionText()
+                    setTextColor(Color.WHITE)
+                    textSize = 16f
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                })
+                button(if (localized) "हो गया" else "Done", SettingsAction.DONE)
+                button(if (localized) "और मदद चाहिए" else "Need more help", SettingsAction.MORE_HELP)
+            } else button(if (localized) "सहायता बंद करें" else "Stop assistance", SettingsAction.STOP)
+        }
+        val width = minOf(content.width() - dp(16), dp(if (completed) 236 else 168))
+        if (width < dp(48)) {
+            clearActions()
+            return
+        }
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(content.height(), View.MeasureSpec.AT_MOST))
+        val height = panel.measuredHeight
+        if (height <= 0 || (panel.measuredHeightAndState and View.MEASURED_STATE_TOO_SMALL) != 0) {
+            clearActions()
+            return
+        }
+        val avoid = target?.let { Rect(it).apply { top -= dp(52) } }
+        val region = listOf(content.bottom - height - dp(8), content.top + dp(8)).flatMap { y ->
+            listOf(content.right - width - dp(8), content.left + dp(8)).map { x ->
+                Rect(x, y, x + width, y + height)
+            }
+        }.firstOrNull { box ->
+            content.contains(box) && (avoid == null || !Rect.intersects(box, avoid)) &&
+                (shortcut == null || !Rect.intersects(box, shortcut))
+        }
+        if (region == null) {
+            clearActions()
+            return
+        }
+        if (actions === panel && actionsRegion == region) return
+        val manager = getSystemService(WindowManager::class.java)
+        val params = WindowManager.LayoutParams(
+            width, height, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = region.left
+            y = region.top
+            if (android.os.Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
+        }
+        try {
+            if (actions === panel) manager.updateViewLayout(panel, params)
+            else {
+                clearActions()
+                actions = panel
+                actionsContent = key
+                panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(view: View) {
+                        if (actions === view) {
+                            val info = view.createAccessibilityNodeInfo()
+                            try {
+                                actionsId = info.windowId
+                            } finally {
+                                releaseNode(info)
+                            }
+                        }
+                    }
+
+                    override fun onViewDetachedFromWindow(view: View) {
+                        if (actions === view) {
+                            actions = null
+                            actionsId = -1
+                            actionsRegion = null
+                            actionsContent = null
+                        }
+                    }
+                })
+                manager.addView(panel, params)
+            }
+            actionsRegion = region
+        } catch (_: RuntimeException) {
+            clearActions()
+            probeLog("Settings actions unavailable")
+        }
+    }
+
+    fun clearActions() {
+        val panel = actions ?: return
+        actions = null
+        actionsId = -1
+        actionsRegion = null
+        actionsContent = null
+        try {
+            getSystemService(WindowManager::class.java).removeViewImmediate(panel)
+        } catch (_: IllegalArgumentException) {
+            // The service may already have lost the window.
+        }
+    }
+
+    fun clearHighlight(reason: String = "SESSION_INVALIDATED") {
         val view = outline
+        verifiedEvidence = null
         outline = null
         caption = null
         overlayBounds = null
@@ -551,7 +787,7 @@ class SettingsProbe : AccessibilityService() {
         if (view != null) {
             try {
                 getSystemService(WindowManager::class.java).removeViewImmediate(view)
-                probeLog("overlay removed")
+                probeLog("overlay removed reason=$reason")
             } catch (_: IllegalArgumentException) {
                 // Android may have detached the overlay when the service was disabled.
             }
@@ -565,6 +801,8 @@ class SettingsProbe : AccessibilityService() {
     }
 
     fun reset() {
+        clearActions()
+        activeObserver.invalidate()
         observationToken = -1L
         orientation = Configuration.ORIENTATION_UNDEFINED
         finishShadowInterval()
@@ -600,6 +838,7 @@ class SettingsProbe : AccessibilityService() {
             ProbeSession.observer = null
         }
         clearHighlight()
+        clearActions()
         super.onDestroy()
     }
 
@@ -610,6 +849,16 @@ class SettingsProbe : AccessibilityService() {
         private val ALLOWED_TITLES = DISPLAY_TITLES + setOf("font size", "display size and text", "display size and font")
 
         // Describe rejected window facts without recording identities, layers, titles or coordinates.
+        internal fun mayKeepAttached(
+            reason: Reason, prior: Target?, fresh: ScreenSnapshot?, legacy: ScreenBox, now: Long,
+            attached: Boolean,
+        ): Boolean {
+            if (!attached || reason != Reason.SETTLING || prior == null || fresh == null) return false
+            val old = prior.snapshot
+            return now - old.observedAt in 0..500 && prior.box == legacy &&
+                old.window == fresh.window && old.nodes == fresh.nodes
+        }
+
         internal fun windowDiagnostic(selection: Selection, facts: List<WindowFacts>, empty: Boolean): String {
             val active = facts.singleOrNull { it.active }
             val higher = facts.filter { !it.active && !it.ownOutline && it.layer >= (active?.layer ?: Int.MAX_VALUE) }
@@ -622,7 +871,11 @@ class SettingsProbe : AccessibilityService() {
                 else -> "OBSTRUCTED"
             }
             return "window=$reason count=${facts.size} systemOverlap=${higher.count { it.system && it.overlapsContent }} " +
-                "edge=${higher.count { it.edgeShortcut }} other=${higher.count { !it.system }}"
+                "edge=${higher.count { it.edgeShortcut }} other=${higher.count { !it.system }}" +
+                if (selection == Selection.SYSTEM) {
+                    " systemActive=${facts.any { it.system && it.active }}" +
+                        " systemFocused=${facts.any { it.system && it.focused }}"
+                } else ""
         }
 
         fun isEnabled(context: Context): Boolean {
